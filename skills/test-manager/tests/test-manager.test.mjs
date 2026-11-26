@@ -6,6 +6,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -325,6 +326,8 @@ test("validates a ready case, schedules it, and records an evidence-backed pass"
     /- Planned Start: 2026-09-01/,
   );
 
+  mkdirSync(join(suite, "evidence/run-1"), { recursive: true });
+  writeFileSync(join(suite, "evidence/run-1/after.png"), "fixture evidence");
   const run = appendRun(root, {
     suite: "checkout",
     caseId: "CHECKOUT-C001",
@@ -364,8 +367,8 @@ test("projects optional Runner Instructions and a complete copy-ready prompt", (
   assert.match(prompt, /Objective: Prove that an authorized payment/);
   assert.match(prompt, /Test data: PAY-D01/);
   assert.match(prompt, /Expected: The order persists/);
-  assert.doesNotMatch(prompt, /Preconditions\n|Negative assertions\n|Evidence required\n|Execution discipline\n/);
-  assert.ok(prompt.length < 1000, `prompt too long: ${prompt.length}`);
+  assert.match(prompt, /No duplicate charge or orphan order exists/);
+  assert.match(prompt, /Before, after, order ID, payment ID, and reconciliation evidence/);
   assert.match(prompt, /Return only:/);
   assert.match(prompt, /Run Context: executed at \| environment \| build \| data ID/);
   assert.match(prompt, /Issue \/ Reason:/);
@@ -406,10 +409,9 @@ test("preserves literal project-owned Runner Prompt stdout and JSON", () => {
     encoding: "utf8",
   });
   assert.equal(plain.status, 0, plain.stderr);
-  assert.equal(
-    plain.stdout,
-    "Use /browser to open the prepared checkout UI.\nComplete the payment through visible controls; stop before retrying an uncertain submission.\n\nDEFAULT CHECKOUT-C001\n",
-  );
+  const projectText = "Use /browser to open the prepared checkout UI.\nComplete the payment through visible controls; stop before retrying an uncertain submission.\n\nDEFAULT CHECKOUT-C001";
+  assert.ok(plain.stdout.endsWith(projectText + "\n"));
+  assert.match(plain.stdout, /No duplicate charge or orphan order exists/);
 
   const json = spawnSync(
     process.execPath,
@@ -422,8 +424,7 @@ test("preserves literal project-owned Runner Prompt stdout and JSON", () => {
     `${JSON.stringify(
       {
         caseId: "CHECKOUT-C001",
-        prompt:
-          "Use /browser to open the prepared checkout UI.\nComplete the payment through visible controls; stop before retrying an uncertain submission.\n\nDEFAULT CHECKOUT-C001",
+        prompt: plain.stdout.trimEnd(),
       },
       null,
       2,
@@ -456,10 +457,13 @@ test("rejects removed execution-profile flags without mutation", () => {
 
 test("uses a project-owned Runner Prompt template in core, CLI, and Studio", () => {
   const { root, suite } = fixture();
-  writeFileSync(join(suite, "CASES.md"), readyCase(), "utf8");
+  const multipleOutcomes = readyCase()
+    .replace("from a second view.", "from a second view.\n- Receipt sent")
+    .replace("No duplicate charge or orphan order exists.", "Receipt sent twice.");
+  writeFileSync(join(suite, "CASES.md"), multipleOutcomes, "utf8");
   writeFileSync(
     join(root, "RUNNER_PROMPT.md"),
-    "{{Runner Instructions | unbullet}}\n\nTASK {{Case ID}}: {{Objective | compact}}\nEXPECT: {{Expected Outcome | first}}\n",
+    "{{Runner Instructions | unbullet}}\n\nTASK {{Case ID}}: {{Objective | compact}}\nEXPECT: {{Expected Outcome | first}}\nFORBIDDEN: {{Negative Assertions}}\n",
     "utf8",
   );
   const report = inspectRoot(root);
@@ -467,7 +471,9 @@ test("uses a project-owned Runner Prompt template in core, CLI, and Studio", () 
   const testCase = report.suites[0].cases[0];
   const template = loadRunnerPromptTemplate(root);
   const prompt = buildRunnerPrompt(testCase, template);
-  assert.match(prompt, /^Use \/browser/);
+  assert.match(prompt, /Use \/browser/);
+  assert.match(prompt, /^Receipt sent$/m);
+  assert.match(prompt, /FORBIDDEN: - Receipt sent twice/);
   assert.match(prompt, /TASK CHECKOUT-C001: Prove that an authorized payment/);
   assert.match(prompt, /EXPECT: The order persists/);
   assert.equal(statePayload(root).suites[0].cases[0].runnerPrompt, prompt);
@@ -570,6 +576,64 @@ test("rejects PASS without evidence and leaves the run ledger unchanged", () => 
     /PASS requires evidence/,
   );
   assert.equal(readFileSync(join(suite, "RUNS.md"), "utf8"), before);
+});
+
+test("release gates preserve critical failures across case order and require valid passes", () => {
+  const { root, suite } = fixture();
+  const first = readyCase();
+  const second = first.replaceAll("CHECKOUT-C001", "CHECKOUT-C002");
+  const ledger = join(suite, "RUNS.md");
+  const header = readFileSync(ledger, "utf8");
+  const writeResult = (id, result) => writeFileSync(ledger,
+    header + `| r1 | ${id} | test | B | sample | ${result} | https://example.com/report | test reason | 2026-09-01T00:00:00Z | QA |\n`);
+  for (const source of [first + second, second + first]) {
+    writeFileSync(join(suite, "CASES.md"), source);
+    writeResult("CHECKOUT-C002", "FAIL");
+    assert.equal(statePayload(root).gateIndicator, "FAIL");
+    writeResult("CHECKOUT-C002", "BLOCKED");
+    assert.equal(statePayload(root).gateIndicator, "BLOCKED");
+  }
+  writeFileSync(join(suite, "CASES.md"), first.replace("Priority: P0", "Priority: P1"));
+  for (const result of ["INVALID", "SKIPPED", "PASS"]) {
+    writeResult("CHECKOUT-C001", result);
+    assert.equal(statePayload(root).gateIndicator, result === "PASS" ? "PASS" : "UNKNOWN");
+  }
+  writeFileSync(join(suite, "CASES.md"), first.replace("State: READY", "State: RETIRED"));
+  assert.equal(statePayload(root).gateIndicator, "UNKNOWN");
+});
+
+test("candidate reports scope exact builds and cases without rewriting historical evidence", () => {
+  const { root, suite } = fixture();
+  writeFileSync(join(suite, "CASES.md"), readyCase() + readyCase().replaceAll("C001", "C002"));
+  const receipt = join(suite, "receipt with spaces.txt");
+  writeFileSync(receipt, "Captured receipt");
+  const evidence = "[receipt](receipt%20with%20spaces.txt#receipt)";
+  const run = { suite: "checkout", caseId: "CHECKOUT-C001", environment: "qa", data: "sample",
+    executor: "QA", build: "old", result: "PASS", evidence, executedAt: "2026-09-01T01:00:00Z" };
+  appendRun(root, run);
+  appendRun(root, { ...run, caseId: "CHECKOUT-C002", build: "new" });
+  const status = (...args) => spawnSync(process.execPath,
+    [managerScript, "status", "--root", root, "--json", ...args], { encoding: "utf8" });
+  const before = treeSnapshot(root);
+  assert.throws(() => appendRun(root, { ...run, evidence: evidence + ", missing.txt" }), /Evidence unavailable: missing.txt/);
+  const result = JSON.parse(status("--build", "new").stdout);
+  assert.deepEqual(result.cases.map((item) => item.result), ["NOT_RUN", "PASS"]);
+  assert.equal(result.cases[0].historical.build, "old");
+  assert.equal(result.gateIndicator, "NOT_READY");
+  assert.equal(JSON.parse(status("--build", "new", "--case", "CHECKOUT-C002").stdout).gateIndicator, "PASS");
+  assert.notEqual(status("--build", "new", "--case", "UNKNOWN-C001").status, 0);
+  assert.notEqual(status("--build", "new", "--write").status, 0);
+  assert.notEqual(status("--build", "new", "--build", "old").status, 0);
+  assert.deepEqual(treeSnapshot(root), before);
+
+  rmSync(receipt);
+  const suiteState = statePayload(root);
+  assert.equal(suiteState.suites[0].runs[0].result, "PASS");
+  assert.equal(suiteState.suites[0].cases[1].currentRun.result, "INVALID");
+  assert.equal(JSON.parse(status("--build", "new", "--case", "CHECKOUT-C002").stdout).gateIndicator, "NOT_READY");
+  const ledger = readFileSync(join(suite, "RUNS.md"), "utf8");
+  assert.throws(() => appendRun(root, run), /Evidence unavailable/);
+  assert.equal(readFileSync(join(suite, "RUNS.md"), "utf8"), ledger);
 });
 
 test("Timeline uses Project Manager-style UTC weekly scale and readable width", () => {

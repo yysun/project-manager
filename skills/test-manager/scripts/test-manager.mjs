@@ -13,6 +13,7 @@ import {
   readdirSync,
   renameSync,
   rmSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -88,7 +89,7 @@ function runnerPromptValues(testCase) {
   };
 }
 
-function renderRunnerPromptTemplate(template, testCase) {
+function renderRunnerPromptTemplate(template, testCase, projectedLines = new Map()) {
   const values = runnerPromptValues(testCase);
   const rendered = String(template).replace(
     /\{\{\s*([^{}|]+?)\s*(?:\|\s*([a-z-]+)\s*)?\}\}/g,
@@ -98,6 +99,8 @@ function renderRunnerPromptTemplate(template, testCase) {
         fail(`RUNNER_PROMPT.md uses unknown placeholder: ${name}`);
       }
       const value = String(values[name] || "").trim();
+      const count = filter === "first" ? 1 : Infinity;
+      projectedLines.set(name, Math.max(count, projectedLines.get(name) ?? 0));
       if (filter === "raw") return value;
       if (filter === "compact") return promptLines(value).join(" ");
       if (filter === "first") return promptLines(value)[0] || "";
@@ -139,7 +142,16 @@ function buildRunnerPrompt(
     ].join("\n");
   }
 
-  return renderRunnerPromptTemplate(template, testCase);
+  const projectedLines = new Map();
+  const rendered = renderRunnerPromptTemplate(template, testCase, projectedLines);
+  const missing = [];
+  for (const field of [...REQUIRED_READY_SECTIONS, "Runner Instructions"]) {
+    const lines = promptLines(testCase.sections[field]).slice(projectedLines.get(field) ?? 0);
+    if (lines.length) missing.push(field + ":\n" + lines.join("\n"));
+  }
+  // Older and customized templates keep their response format at the end.
+  if (missing.length) missing.push("PASS requires evidence for every applicable outcome and negative assertion. Record any unexecuted branch.");
+  return [...missing, rendered].join("\n\n");
 }
 
 function portableSkillPath(target, home = homedir()) {
@@ -167,6 +179,7 @@ function parseArgs(argv) {
     root: resolve(process.cwd(), ".tests"),
     json: false,
     write: false,
+    caseIds: [],
   };
   const positionals = [];
 
@@ -180,6 +193,15 @@ function parseArgs(argv) {
       const value = args.shift();
       if (!value) fail("--title requires text");
       options.title = value;
+    } else if (arg === "--build" || arg === "--case") {
+      if (command !== "status") fail(arg + " is only supported by status");
+      const value = args.shift();
+      if (!value?.trim() || value.startsWith("--")) fail(arg + " requires a value");
+      if (arg === "--case") options.caseIds.push(value);
+      else {
+        if (options.build) fail("--build accepts one candidate per report");
+        options.build = value;
+      }
     } else if (arg === "--json") {
       options.json = true;
     } else if (arg === "--write") {
@@ -203,6 +225,7 @@ function usage() {
     "  test-manager.mjs create-suite <suite-slug> [--root <tests-root>] [--title <title>]",
     "  test-manager.mjs validate [--root <tests-root>] [--json]",
     "  test-manager.mjs status [--root <tests-root>] [--json] [--write]",
+    "  test-manager.mjs status --build <build> [--case <case-id> ...] [--root <tests-root>] [--json]",
     "  test-manager.mjs prompt <case-id> [--root <tests-root>] [--json]",
   ].join("\n");
 }
@@ -434,6 +457,31 @@ function parseRuns(path, errors) {
   return rows;
 }
 
+// Resolve evidence locally without fetching external reports or modifying historical runs.
+function missingEvidence(suitePath, evidence) {
+  const targets = [];
+  // A cell may contain both Markdown links and bare paths. Commas inside links belong to the URL.
+  const remainder = evidence.replace(/\[[^\]]*\]\((<[^>]+>|(?:[^()\n]|\([^()]*\))+)\)/g, (_, target) => {
+    targets.push(target);
+    return "";
+  });
+  for (const part of remainder.split(/[,;]\s+|\s+·\s+/)) {
+    const target = part.trim().replace(/^[,;·]+|[,;·]+$/g, "").trim();
+    if (target) targets.push(target);
+  }
+  if (!targets.length) return [evidence];
+  return targets.filter((target) => {
+    const href = target.replace(/^<|>$/g, "");
+    if (/^https?:\/\//i.test(href)) return !URL.canParse(href);
+    const path = href.split("#")[0];
+    try {
+      return !path || !statSync(resolve(suitePath, decodeURIComponent(path)), { throwIfNoEntry: false })?.isFile();
+    } catch {
+      return true;
+    }
+  });
+}
+
 function parseStepCaseIds(path) {
   if (!existsSync(path)) return [];
   const content = withoutFencedCode(readFileSync(path, "utf8"));
@@ -581,6 +629,13 @@ function inspectRoot(root) {
       ) {
         errors.push(`${run.runId}: ${run.result} requires Evidence`);
       }
+      if (["PASS", "FAIL"].includes(run.result) && meaningful(run.evidence)) {
+        const missing = missingEvidence(suite.path, run.evidence);
+        if (missing.length) {
+          run.missingEvidence = missing;
+          warnings.push(`${run.runId}: evidence unavailable: ${missing.join(", ")}`);
+        }
+      }
       if (
         ["FAIL", "BLOCKED", "SKIPPED", "INVALID"].includes(run.result) &&
         !meaningful(run.issue)
@@ -632,7 +687,12 @@ function emptyCounts() {
 function currentRuns(suites) {
   const current = new Map();
   for (const suite of suites) {
-    for (const run of suite.runs) current.set(run.caseId, run);
+    for (const run of suite.runs) {
+      const assessment = run.result === "PASS" && run.missingEvidence
+        ? { ...run, recordedResult: run.result, result: "INVALID" }
+        : run;
+      current.set(run.caseId, assessment);
+    }
   }
   return current;
 }
@@ -657,13 +717,12 @@ function calculateCounts(suites) {
 }
 
 function suiteCurrentResult(suite) {
-  const current = new Map();
-  for (const run of suite.runs) current.set(run.caseId, run.result);
+  const current = currentRuns([suite]);
   const activeCases = suite.cases.filter(
     (testCase) => testCase.state !== "RETIRED",
   );
   const results = activeCases.map(
-    (testCase) => current.get(testCase.id) ?? "NOT_RUN",
+    (testCase) => current.get(testCase.id)?.result ?? "NOT_RUN",
   );
   if (!activeCases.length || results.every((result) => result === "NOT_RUN"))
     return "NOT_RUN";
@@ -675,19 +734,49 @@ function suiteCurrentResult(suite) {
 
 function gateIndicator(report) {
   const current = currentRuns(report.suites);
+  const critical = report.suites.flatMap((suite) => suite.cases)
+    .filter((item) => item.state !== "RETIRED" && item.priority === "P0")
+    .map((item) => current.get(item.id)?.result);
+  if (critical.includes("FAIL")) return "FAIL";
+  if (critical.includes("BLOCKED")) return "BLOCKED";
+  if (report.counts.fail || report.counts.blocked) return "REVIEW";
+  if (critical.some((result) => result !== "PASS")) return "NOT_READY";
+  const c = report.counts;
+  return c.pass > 0 && c.pass === c.cases - c.retired && !c.draft ? "PASS" : "UNKNOWN";
+}
+
+function candidateStatus(report, build, caseIds) {
+  const selected = new Set(caseIds);
+  const pending = new Set(selected);
+  const suites = [];
+  const cases = [];
   for (const suite of report.suites) {
-    for (const testCase of suite.cases) {
-      if (testCase.state === "RETIRED" || testCase.priority !== "P0") continue;
-      const result = current.get(testCase.id)?.result;
-      if (result === "FAIL") return "FAIL";
-      if (result === "BLOCKED") return "BLOCKED";
-      if (result !== "PASS") return "NOT_READY";
+    const scoped = suite.cases.filter((item) => item.state !== "RETIRED" && (!selected.size || selected.has(item.id)));
+    if (!scoped.length) continue;
+    const ids = new Set(scoped.map((item) => item.id));
+    const runs = suite.runs.filter((run) => ids.has(run.caseId));
+    const onBuild = { ...suite, cases: scoped, runs: runs.filter((run) => run.build === build) };
+    suites.push(onBuild);
+    const candidateRuns = currentRuns([onBuild]);
+    const historicalRuns = currentRuns([{ runs: runs.filter((run) => run.build !== build) }]);
+    for (const item of scoped) {
+      pending.delete(item.id);
+      const candidate = candidateRuns.get(item.id);
+      const previous = historicalRuns.get(item.id);
+      cases.push({
+        caseId: item.id,
+        state: item.state,
+        result: candidate?.result ?? "NOT_RUN",
+        runId: candidate?.runId ?? null,
+        historical: previous
+          ? { build: previous.build, runId: previous.runId, result: previous.result }
+          : null,
+      });
     }
   }
-  if (!report.counts.cases || report.counts.draft || report.counts.notRun)
-    return "UNKNOWN";
-  if (report.counts.fail || report.counts.blocked) return "REVIEW";
-  return "PASS";
+  if (pending.size) fail("Unknown or retired Case ID: " + [...pending].join(", "));
+  const counts = calculateCounts(suites);
+  return { build, cases, counts, gateIndicator: gateIndicator({ suites, counts }), warnings: report.warnings };
 }
 
 function registryMarkdown(report) {
@@ -949,6 +1038,21 @@ function main() {
       process.exitCode = 1;
       return;
     }
+    if (options.caseIds.length && !options.build) fail("--case requires --build");
+    if (options.build) {
+      if (options.write) fail("Candidate status is read-only. Omit --write.");
+      const snapshot = candidateStatus(report, options.build, options.caseIds);
+      if (options.json) console.log(JSON.stringify(snapshot, null, 2));
+      else {
+        console.log(`Candidate ${snapshot.build}: ${snapshot.gateIndicator}`);
+        for (const item of snapshot.cases) {
+          const history = item.historical ? ` (historical: ${item.historical.result} on ${item.historical.build}, ${item.historical.runId})` : "";
+          console.log(`${item.caseId}: ${item.result}${item.runId ? " " + item.runId : ""}${history}`);
+        }
+        for (const warning of snapshot.warnings) console.log("Warning: " + warning);
+      }
+      return;
+    }
     if (options.write) {
       atomicWrite(join(options.root, "SUITES.md"), registryMarkdown(report));
       atomicWrite(join(options.root, "STATUS.md"), statusMarkdown(report));
@@ -1000,11 +1104,13 @@ export {
   atomicWrite,
   buildRunnerPrompt,
   createSuite,
+  currentRuns,
   gateIndicator,
   initialize,
   inspectRoot,
   loadRunnerPromptTemplate,
   meaningful,
+  missingEvidence,
   portableSkillPath,
   registryMarkdown,
   renderRunnerPromptTemplate,

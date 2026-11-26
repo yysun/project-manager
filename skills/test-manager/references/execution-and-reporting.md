@@ -85,6 +85,10 @@ Severity reflects impact; priority reflects scheduling. Suggested severity:
 
 ## Exit gate and release recommendation
 
+Use `status --build <exact-build>` to list each active case with its candidate result and latest result on another build. Repeat `--case <id>` to select the applicable cases for a narrower decision. This report is read-only. Record the reason for the selected scope with the release decision.
+
+The indicator evaluates every selected case. P0 failures take precedence over P0 blockers. Other failures or blockers require review. A P0 without a pass keeps the gate unready. An empty scope, draft, skipped, invalid, or unrun result cannot produce a green gate. An authorized waiver belongs to the release decision and remains visible.
+
 Make exit criteria risk-based and observable. Typical release evidence includes:
 
 - all critical risks have current valid coverage;

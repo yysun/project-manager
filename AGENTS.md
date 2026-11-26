@@ -11,10 +11,11 @@
   `skills/project-manager/`, `skills/test-manager/`, or `skills/brd-writer/` into the user skill directory while that
   plugin is enabled; the plugin-owned `project-manager:project-manager`,
   `project-manager:test-manager`, and `project-manager:brd-writer` identities are the canonical
-  development surface. Exercise
-  standalone installation behavior only through isolated validators and smoke fixtures.
+  development surface while the plugin is enabled. For a standalone Test Manager setup,
+  keep the bundle uninstalled and link only the canonical `skills/test-manager/` directory
+  into the user’s shared agent skills directory. Verify discovery from a fresh task.
 - Codex materializes the local plugin into its managed cache. After rebuilding or changing any
-  plugin-packaged file, refresh the complete installation with
+  plugin-packaged file in a plugin installation, refresh the complete installation with
   `codex plugin add project-manager@personal --json`, then use a new task to test the refreshed
   skills, MCP server, and App. Never symlink or edit the managed cache directly.
 - After an edit that affects `skills/project-manager/` or the MCP App runtime, run
@@ -27,8 +28,8 @@
   affected installable unit before considering the work complete: use the repository root for the
   plugin and the complete applicable `skills/project-manager/`, `skills/test-manager/`, or `skills/brd-writer/` directory
   for a skill-only installation. Sync after rebuilding so the installed copy includes current
-  generated artifacts. Never sync only the edited files, and never modify Codex cache snapshots
-  directly.
+  generated artifacts. A verified standalone symlink already exposes the complete source skill.
+  Preserve the selected installation mode. Never sync only the edited files or modify cache snapshots directly.
 - Keep Test Manager's default managed root at `<cwd>/.tests`, preserve case design state separately
   from execution result, keep `RUNS.md` append-only, and never create PASS without a
   validator-compliant evidence-backed Run.

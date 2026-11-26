@@ -40,6 +40,7 @@ node <absolute-skill-dir>/scripts/test-manager.mjs init [--root <tests-root>] [-
 node <absolute-skill-dir>/scripts/test-manager.mjs create-suite <suite-slug> [--root <tests-root>] [--title <title>]
 node <absolute-skill-dir>/scripts/test-manager.mjs validate [--root <tests-root>] [--json]
 node <absolute-skill-dir>/scripts/test-manager.mjs status [--root <tests-root>] [--json] [--write]
+node <absolute-skill-dir>/scripts/test-manager.mjs status --build <candidate> [--case <case-id> ...] [--root <tests-root>] [--json]
 node <absolute-skill-dir>/scripts/test-manager.mjs prompt <case-id> [--root <tests-root>] [--json]
 node <absolute-skill-dir>/scripts/test-manager-studio.mjs [--root <tests-root>] [--port <port>] [--no-open]
 ```
@@ -91,7 +92,8 @@ Launch Studio when the user asks to show or manage the test board, Kanban, Timel
 
 - `TESTING.md`, optional `RUNNER_PROMPT.md`, `SUITE.md`, `CASES.md`, and `RUNS.md` are authoritative. `RUNNER_PROMPT.md` controls presentation only; `SUITES.md` is the suite registry and `STATUS.md` is derived.
 - Case design state is `DRAFT / READY / RETIRED`. Execution result is `PASS / FAIL / BLOCKED / SKIPPED / INVALID`. Never conflate readiness with result.
-- `PASS` requires observable evidence against the expected outcome. `FAIL` and `BLOCKED` require a defect, blocker, or explicit reason. `INVALID` does not count as executed coverage.
+- For a release decision, use `status --build` with the exact build from the ledger. Repeat `--case` for an explicitly scoped decision. Unscoped status summarizes the last recorded run across builds.
+- `PASS` requires observable evidence for every applicable branch and prohibited side effect. Record an unexecuted branch and the evidence already gathered; a partial run cannot pass the full case. `FAIL` and `BLOCKED` require a defect, blocker, or explicit reason. `INVALID` does not count as executed coverage.
 - A case is not ready without a stable ID, objective, risk or requirement link, preconditions, data needs, expected outcome/oracle, priority, and test type.
 - A run records environment, build, data identity, executor, time, result, and evidence. Preserve prior runs; correction or retest creates a new Run ID.
 - Missing capability or UI entry is a product result, not a reason to delete the case or use a hidden write path to manufacture a pass.
@@ -118,6 +120,8 @@ Apply risk-based QA:
 Prefer outcome-oriented cases. A business E2E or exploratory case may be a natural-language mission plus oracle, allowing the tester or browser agent to discover the UI.
 
 Use Case-level `Runner Instructions` to tell a human tester or browser agent how to execute without prescribing a brittle click sequence. Good instructions start with the concrete execution surface or tool, then define the safety boundary, evaluator order, comparison target, evidence discipline, and stop conditions in a few short commands. Test Manager core renders them with the project's `RUNNER_PROMPT.md`; core must not contain product names, URLs, project labels, product-specific execution profiles, extraction rules, or operational-UX metrics. Studio and exports consume the same projection; they do not own or duplicate it. `Runner Instructions` are optional and do not replace the oracle.
+
+Once a case has recorded runs, give a new or materially changed acceptance promise a new Case ID. Candidate status matches by build and Case ID. It cannot date edits to case text. When replacing or retiring a case, map each still-promised outcome to a successor or an approved retirement. Preserve the original case and runs. During review ask which user-visible failure could still occur if the proposed test passed.
 
 Keep classification concerns separate: Case `Type` identifies what or where the risk is proved,
 regression is a coverage purpose, and `Automation` identifies the execution mechanism. Specialized

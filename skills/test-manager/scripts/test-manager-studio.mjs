@@ -13,10 +13,12 @@ import {
   RESULTS,
   atomicWrite,
   buildRunnerPrompt,
+  currentRuns,
   gateIndicator,
   inspectRoot,
   loadRunnerPromptTemplate,
   meaningful,
+  missingEvidence,
   registryMarkdown,
   statusMarkdown,
 } from "./test-manager.mjs";
@@ -226,6 +228,10 @@ function appendRun(root, payload) {
   if (!targetSuite || !targetSuite.cases.some((item) => item.id === caseId)) {
     fail(`case does not belong to suite: ${suite}/${caseId}`);
   }
+  if (["PASS", "FAIL"].includes(result)) {
+    const missing = missingEvidence(targetSuite.path, evidence);
+    if (missing.length) fail("Evidence unavailable: " + missing.join(", "));
+  }
   const ordinal =
     targetSuite.runs.filter((run) => run.caseId === caseId).length + 1;
   const compactTime = executedAt.replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
@@ -257,8 +263,7 @@ function statePayload(root) {
     };
   const runnerPromptTemplate = loadRunnerPromptTemplate(root);
   const suites = report.suites.map((suite) => {
-    const current = new Map();
-    for (const run of suite.runs) current.set(run.caseId, run);
+    const current = currentRuns([suite]);
     return {
       slug: suite.slug,
       title: suite.meta.title,

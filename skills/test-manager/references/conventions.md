@@ -140,7 +140,7 @@ A `READY` case must have a non-empty Objective, Preconditions, Test Data, Expect
 - Case sections: `{{Objective}}`, `{{Preconditions}}`, `{{Test Data}}`, `{{Runner Instructions}}`, `{{Expected Outcome}}`, `{{Negative Assertions}}`, and `{{Evidence Required}}`.
 - Filters: `| raw` (default), `| unbullet` (remove bullet markers and preserve lines), `| compact` (remove bullet markers and join lines), and `| first` (first meaningful line).
 
-Unknown placeholders, unknown filters, unclosed placeholders, symlinks, and non-regular template files invalidate the test root. Keep product URLs, system names, tool sequence, comparison wording, and return format in the project template or Case instructions—not in Test Manager core.
+The ready-case runner includes the objective, execution constraints, preconditions, data, expected outcomes, negative assertions and required evidence. When an older or customized template omits a line, the runner supplies it before the project’s instructions. The project template still defines the return format. Unknown placeholders, unknown filters, unclosed placeholders, symlinks, and non-regular template files invalidate the test root. Keep product URLs, system names, tool sequence, comparison wording, and return format in the project template or Case instructions—not in Test Manager core.
 
 Test Manager defines no execution-profile registry. Put specialized execution rules, output fields,
 trace requirements, or measurements in the project-owned `RUNNER_PROMPT.md` or Case-level Runner
@@ -194,6 +194,8 @@ Prefer paths below `<suite>/evidence/<run-id>/` using:
 ```text
 <run-id>_<case-id>_<before|action|after|downstream|trace>.<png|mp4|json|md|txt>
 ```
+
+Use a suite-relative file path, a Markdown link to a file, or a durable HTTP(S) URL. Separate multiple references with a comma and a space. Create local evidence before submitting a run in Studio. If a recorded pass loses a local file, its effective result becomes `INVALID` while its immutable ledger row retains `PASS`. A missing file on a failed run is reported and its failure stays visible. External links are not fetched.
 
 Evidence must be sufficient to reproduce the judgment, not an indiscriminate dump. Record object IDs and source context. Redact credentials, access tokens, personal data, payment data, and unrelated records.
 
