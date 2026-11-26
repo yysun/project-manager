@@ -127,6 +127,11 @@ They are outside this story and stay unstaged; story commits stage only story hu
     file" warning.
   - E2E S5–S8 pass. S8 was checked in the in-app browser: no controls in the Releases tab, and
     `POST /api/release` returns 404.
+- Phase 2 milestones: `1d7827a`, plus `2507bac` with the CR fixes: the Case example was restored
+  after the Release records section was misplaced, duplicate labels/sections and a dangling
+  `RELEASES.md` became errors, and the release-only warnings were narrowed.
+- Phase 2 CR passed (independent reviewer, 2 rounds). VR passed: all eight criteria plus the
+  genericity constraint.
 - Installed unit: `~/.agents/skills/test-manager` is a standalone symlink to the source. No
   `project-manager@personal` Codex plugin is installed, so there's nothing to refresh.
 

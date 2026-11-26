@@ -54,17 +54,17 @@ Every part of that view is validated against Cases and Runs, not maintained by h
 
 ### Needs a stored-format decision (see Blocking Questions)
 
-- [ ] A release has a validated record in an optional root `RELEASES.md` holding the candidate build, scope (Case IDs with reasons),
+- [x] A release has a validated record in an optional root `RELEASES.md` holding the candidate build, scope (Case IDs with reasons),
   waivers (Case, reason, impact, expiry, decision owner), residual risk, and decision. The
   helper computes the candidate gate from that scope without repeated `--case` flags.
-- [ ] A Case can be assigned to a release, or left unassigned, without moving suites or changing its
+- [x] A Case can be assigned to a release, or left unassigned, without moving suites or changing its
   ID. Assigning means listing it, or its suite, in that release's scope. Reassigning it keeps its
   runs.
-- [ ] The root summary no longer reports a permanent `NOT_READY` caused only by suites that a
+- [x] The root summary no longer reports a permanent `NOT_READY` caused only by suites that a
   release scope excludes or that are `COMPLETE`/`RETIRED`. The root gate ignores `COMPLETE` and
   `RETIRED` suites, and `STATUS.md` adds one gate line per release computed from that release's
   scope and candidate.
-- [ ] Studio shows the release view: candidate, scope, per-Case result on the candidate, waivers, and
+- [x] Studio shows the release view: candidate, scope, per-Case result on the candidate, waivers, and
   decision. Studio can't record a decision or a waiver on its own.
 
 ## Constraints
