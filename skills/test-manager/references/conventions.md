@@ -25,7 +25,7 @@ Read this reference before initializing a test root, creating a suite, changing 
 
 The root must not contain ordinary subdirectories other than suites. A suite slug uses lowercase ASCII letters, digits, and single hyphens, starts with a letter or digit, and has no path separator. Suite IDs are the uppercase slug with hyphens preserved.
 
-The launchers and their local configuration are operational helpers, not test authority. `TESTING.md`, suite files, and immutable Run rows remain authoritative. `TEST_MANAGER_SKILL_PATH` may be absolute or start with `~/`; other relative paths, `~user`, environment-variable references, and shell expressions are invalid. The launchers parse `.env.local` as data and never source or execute it. Do not store credentials or other secrets there.
+The launchers and their local configuration are operational helpers, not test authority. `TESTING.md`, suite files, and immutable Run rows remain authoritative. `TEST_MANAGER_SKILL_PATH` may be absolute or start with `~/`; other relative paths, `~user`, environment-variable references, and shell expressions are invalid. The launchers parse `.env.local` as data and never source or execute it. `validate` applies the same parsing and warns when the path is malformed for the current platform's launcher or no longer contains `scripts/test-manager-studio.mjs`; the root stays valid. Do not store credentials or other secrets there.
 
 ## Authority
 
@@ -186,6 +186,10 @@ Use a unique Run ID such as `20260828T153000Z-CHECKOUT-C001-R1`. `Executed At` i
 | `INVALID` | Wrong data, build, environment, permission, or procedure invalidated the run | Invalidity reason; does not count as executed        |
 
 Use `—` only where a field is genuinely not applicable. Never overwrite an earlier row to reflect a retest. Link the new run or defect history instead.
+
+Record `Build` as the commit hash of the tested build when one exists. Append any modification, such as a dirty working tree or a worktree, after the hash (for example `cd412ed6 + working tree`) rather than omitting it. Candidate status counts a clean hash that prefixes the requested commit and lists a suffixed Build as not counted.
+
+Append rows with `test-manager.mjs record` or the Studio form; both validate the row and derive the Run ID. `record … -- <command>` records an automated gate from its exit code and stores its trace as `evidence/<run-id>/<run-id>_<case-id>_trace.md`.
 
 ## Evidence
 

@@ -12,6 +12,7 @@ import {
   readdirSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -24,6 +25,7 @@ import {
   createSuite,
   initialize,
   inspectRoot,
+  launcherConfigWarnings,
   loadRunnerPromptTemplate,
   portableSkillPath,
 } from "../scripts/test-manager.mjs";
@@ -742,4 +744,174 @@ test("serves token-protected Studio state and static Kanban UI", async () => {
     studio.server.close();
     await once(studio.server, "close");
   }
+});
+
+function cli(args, options = {}) {
+  return spawnSync(process.execPath, [managerScript, ...args], { encoding: "utf8", ...options });
+}
+
+function twoCaseFixture() {
+  const context = fixture();
+  writeFileSync(join(context.suite, "CASES.md"), readyCase() + readyCase().replaceAll("C001", "C002"));
+  writeFileSync(join(context.suite, "receipt.txt"), "Captured receipt");
+  return context;
+}
+
+test("candidate status matches clean commit prefixes and names modified builds", () => {
+  const { root } = twoCaseFixture();
+  const short = "cd412ed6";
+  const full = short + "a".repeat(32);
+  const run = { suite: "checkout", environment: "qa", data: "sample", executor: "QA",
+    result: "PASS", evidence: "receipt.txt" };
+  appendRun(root, { ...run, caseId: "CHECKOUT-C001", build: short, executedAt: "2026-09-01T01:00:00Z" });
+  const dirty = appendRun(root, { ...run, caseId: "CHECKOUT-C002", build: short + " + working tree",
+    executedAt: "2026-09-01T02:00:00Z" }).runId;
+  const status = (build) => JSON.parse(cli(["status", "--root", root, "--json", "--build", build]).stdout);
+
+  const onFull = status(full);
+  assert.deepEqual(onFull.cases.map((item) => item.result), ["PASS", "NOT_RUN"]);
+  assert.deepEqual(onFull.notCounted.map((item) => item.runId), [dirty]);
+  assert.match(cli(["status", "--root", root, "--build", full]).stdout,
+    new RegExp(`Not counted \\(modified build\\): ${dirty} CHECKOUT-C002 PASS`));
+
+  appendRun(root, { ...run, caseId: "CHECKOUT-C002", build: full.toUpperCase(), executedAt: "2026-09-01T03:00:00Z" });
+  assert.deepEqual(status(full).cases.map((item) => item.result), ["PASS", "PASS"]);
+  const onShort = status(short);
+  assert.deepEqual(onShort.cases.map((item) => item.result), ["PASS", "NOT_RUN"]);
+  assert.equal(onShort.cases[1].historical.build, full.toUpperCase());
+
+  const exactDirty = status(short + " + working tree");
+  assert.deepEqual(exactDirty.cases.map((item) => item.result), ["NOT_RUN", "PASS"]);
+  assert.deepEqual(exactDirty.notCounted, []);
+  assert.ok(exactDirty.warnings.some((warning) => /does not identify a clean commit/.test(warning)));
+
+  for (const build of ["1", "abc123"]) {
+    appendRun(root, { ...run, caseId: "CHECKOUT-C001", build, executedAt: "2026-09-01T04:00:00Z" });
+    const request = build + "f".repeat(40 - build.length);
+    const report = status(request);
+    assert.deepEqual(report.cases.map((item) => item.result), ["NOT_RUN", "NOT_RUN"], build);
+    assert.deepEqual(report.notCounted, []);
+  }
+});
+
+test("record appends validated rows and refuses PASS without evidence", () => {
+  const { root, suite } = twoCaseFixture();
+  const fields = ["--root", root, "--environment", "qa", "--build", "b1", "--data", "sample", "--executor", "QA"];
+  const ledger = readFileSync(join(suite, "RUNS.md"), "utf8");
+  const refused = cli(["record", "CHECKOUT-C001", "--result", "PASS", ...fields]);
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /PASS requires evidence/);
+  assert.equal(readFileSync(join(suite, "RUNS.md"), "utf8"), ledger);
+  assert.notEqual(cli(["record", "CHECKOUT-C001", "--result", "PASS", "--evidence", "missing.txt", ...fields]).status, 0);
+  assert.notEqual(cli(["record", "UNKNOWN-C001", "--result", "BLOCKED", "--issue", "env", ...fields]).status, 0);
+  assert.equal(readFileSync(join(suite, "RUNS.md"), "utf8"), ledger);
+
+  const recorded = cli(["record", "CHECKOUT-C001", "--result", "PASS", "--evidence", "receipt.txt",
+    "--executed-at", "2026-09-01T01:00:00Z", ...fields]);
+  assert.equal(recorded.status, 0, recorded.stderr);
+  assert.equal(recorded.stdout.trim(), "Recorded 20260901T010000Z-CHECKOUT-C001-R1 PASS");
+  assert.equal(inspectRoot(root).suites[0].runs[0].evidence, "receipt.txt");
+  assert.match(readFileSync(join(root, "STATUS.md"), "utf8"), /1 pass/);
+});
+
+test("record runs a gate command once and records its exit status with a trace", () => {
+  const { workspace, root, suite } = twoCaseFixture();
+  const fields = ["--root", root, "--environment", "local", "--build", "b1", "--data", "fixtures", "--executor", "ci"];
+  const run = (caseId, script, extra = []) =>
+    cli(["record", caseId, ...fields, ...extra, "--", process.execPath, "-e", script], { cwd: workspace });
+
+  const passed = run("CHECKOUT-C001", "console.log('gate ok')");
+  assert.equal(passed.status, 0, passed.stderr);
+  assert.match(passed.stdout, /gate ok/);
+  const passRun = inspectRoot(root).suites[0].runs[0];
+  assert.equal(passRun.result, "PASS");
+  assert.equal(passRun.evidence, `evidence/${passRun.runId}/${passRun.runId}_CHECKOUT-C001_trace.md`);
+  const trace = readFileSync(join(suite, passRun.evidence), "utf8");
+  assert.match(trace, /- Exit code: 0/);
+  assert.match(trace, /- Working directory \(relative to the test root's workspace\): \.$/m);
+  assert.match(trace, /gate ok/);
+  assert.doesNotMatch(trace, new RegExp(workspace.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+
+  const failed = run("CHECKOUT-C002", "console.error('broken'); process.exit(3)");
+  assert.equal(failed.status, 3);
+  const failRun = inspectRoot(root).suites[0].runs[1];
+  assert.equal(failRun.result, "FAIL");
+  assert.equal(failRun.issue, "Command exited with code 3");
+  assert.match(readFileSync(join(suite, failRun.evidence), "utf8"), /broken/);
+  assert.equal(cli(["validate", "--root", root]).stdout.split("\n")[0], "VALID");
+
+  const before = treeSnapshot(root);
+  const marker = join(workspace, "spawned.txt");
+  const touch = `require('fs').writeFileSync(${JSON.stringify(marker)}, 'x')`;
+  for (const extra of [["--result", "PASS"], ["--evidence", "receipt.txt"], ["--executed-at", "2026-09-01T01:00:00Z"]]) {
+    const refused = run("CHECKOUT-C001", touch, extra);
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /cannot be combined with -- <command>/);
+  }
+  const noExecutor = cli(["record", "CHECKOUT-C001", "--root", root, "--environment", "local", "--build", "b1",
+    "--data", "fixtures", "--", process.execPath, "-e", touch]);
+  assert.match(noExecutor.stderr, /executor is required/);
+  assert.equal(existsSync(marker), false);
+
+  const missing = cli(["record", "CHECKOUT-C001", ...fields, "--", join(workspace, "no-such-command")]);
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /could not start command.*nothing recorded/);
+  const killed = run("CHECKOUT-C001", "process.kill(process.pid, 'SIGTERM')");
+  assert.equal(killed.status, 143);
+  assert.match(killed.stderr, /ended by SIGTERM; nothing recorded/);
+  assert.deepEqual(treeSnapshot(root), before);
+});
+
+test("run append keeps table rows joined and rollback removes only its own row", () => {
+  const { root, suite } = twoCaseFixture();
+  const path = join(suite, "RUNS.md");
+  writeFileSync(path, readFileSync(path, "utf8").trimEnd());
+  const run = { suite: "checkout", caseId: "CHECKOUT-C001", environment: "qa", build: "b1", data: "sample",
+    executor: "QA", result: "PASS", evidence: "receipt.txt", executedAt: "2026-09-01T01:00:00Z" };
+  appendRun(root, run);
+  assert.equal(inspectRoot(root).suites[0].runs.length, 1);
+
+  // A foreign row that already uses the next Run ID makes the new append fail validation.
+  const foreign = "| 20260901T020000Z-CHECKOUT-C001-R2 | CHECKOUT-C002 | qa | b1 | sample | BLOCKED | — | env down | 2026-09-01T02:00:00Z | QA |";
+  writeFileSync(path, readFileSync(path, "utf8") + foreign + "\n");
+  const ledger = readFileSync(path, "utf8");
+  assert.throws(() => appendRun(root, { ...run, executedAt: "2026-09-01T02:00:00Z" }), /duplicate Run ID/);
+  assert.equal(readFileSync(path, "utf8"), ledger);
+});
+
+test("validate warns about a stale or malformed Studio skill path", () => {
+  const { workspace, root } = fixture();
+  const config = join(root, ".env.local");
+  assert.deepEqual(launcherConfigWarnings(root), []);
+  const home = join(workspace, "home");
+  mkdirSync(join(home, "skill", "scripts"), { recursive: true });
+  writeFileSync(join(home, "skill", "scripts", "test-manager-studio.mjs"), "");
+  const cases = [
+    ["TEST_MANAGER_SKILL_PATH=~/skill\n", "darwin", null],
+    ["TEST_MANAGER_SKILL_PATH=/nonexistent/test-manager\n", "darwin", /does not point to an installed Test Manager: \/nonexistent\/test-manager/],
+    ["TEST_MANAGER_SKILL_PATH=~/skill\nTEST_MANAGER_SKILL_PATH=~/skill\n", "darwin", /exactly one non-empty/],
+    ["TEST_MANAGER_SKILL_PATH=\n", "darwin", /exactly one non-empty/],
+    ["OTHER=1\n", "darwin", /exactly one non-empty/],
+    ["TEST_MANAGER_SKILL_PATH=relative/skill\n", "darwin", /must be absolute/],
+    ["TEST_MANAGER_SKILL_PATH=~\\skill\n", "darwin", /must be absolute/],
+    ["TEST_MANAGER_SKILL_PATH=~\\missing\r\n", "win32", /does not point/],
+  ];
+  for (const [content, platform, expected] of cases) {
+    writeFileSync(config, content);
+    const warnings = launcherConfigWarnings(root, platform, home);
+    if (expected) assert.match(warnings.join("\n"), expected, content);
+    else assert.deepEqual(warnings, [], content);
+  }
+
+  writeFileSync(config, "TEST_MANAGER_SKILL_PATH=/nonexistent/test-manager\n");
+  const validation = cli(["validate", "--root", root]);
+  assert.equal(validation.status, 0);
+  assert.match(validation.stdout, /^VALID$/m);
+  assert.match(validation.stdout, /Warning: .env.local TEST_MANAGER_SKILL_PATH does not point/);
+
+  rmSync(config);
+  symlinkSync(join(home, "skill"), config);
+  assert.match(launcherConfigWarnings(root).join("\n"), /regular non-symlink/);
+  rmSync(config);
+  assert.deepEqual(launcherConfigWarnings(root), []);
 });

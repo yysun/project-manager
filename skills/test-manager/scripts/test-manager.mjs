@@ -1,9 +1,10 @@
 #!/usr/bin/env node
-// Responsibility: manage folder-native test roots, suites, validation, and derived status.
+// Responsibility: manage folder-native test roots, suites, validation, derived status, and Run recording.
 // Invariants: preserve authoritative state, append-only runs, atomic writes, and safe local helpers.
-// Recent change: keep Runner Prompt execution policy fully project-owned and product-neutral.
+// Run rows from Studio and the CLI share one validated append path; candidate status is read-only.
 
 import {
+  appendFileSync,
   chmodSync,
   copyFileSync,
   existsSync,
@@ -11,13 +12,15 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { spawn } from "node:child_process";
+import { constants as osConstants, homedir } from "node:os";
 import {
   basename,
   dirname,
@@ -172,6 +175,16 @@ function fail(message) {
   throw new Error(message);
 }
 
+const RECORD_FIELDS = {
+  "--result": "result",
+  "--environment": "environment",
+  "--data": "data",
+  "--executor": "executor",
+  "--evidence": "evidence",
+  "--issue": "issue",
+  "--executed-at": "executedAt",
+};
+
 function parseArgs(argv) {
   const args = [...argv];
   const command = args.shift();
@@ -194,14 +207,27 @@ function parseArgs(argv) {
       if (!value) fail("--title requires text");
       options.title = value;
     } else if (arg === "--build" || arg === "--case") {
-      if (command !== "status") fail(arg + " is only supported by status");
+      if (command !== "status" && !(command === "record" && arg === "--build")) {
+        fail(arg + " is not supported by " + (command ?? "this command"));
+      }
       const value = args.shift();
       if (!value?.trim() || value.startsWith("--")) fail(arg + " requires a value");
       if (arg === "--case") options.caseIds.push(value);
       else {
-        if (options.build) fail("--build accepts one candidate per report");
+        if (options.build) fail("--build accepts one value");
         options.build = value;
       }
+    } else if (Object.hasOwn(RECORD_FIELDS, arg)) {
+      if (command !== "record") fail(arg + " is only supported by record");
+      const value = args.shift();
+      if (!value?.trim() || value.startsWith("--")) fail(arg + " requires a value");
+      const field = RECORD_FIELDS[arg];
+      if (options[field] !== undefined) fail(arg + " accepts one value");
+      options[field] = value;
+    } else if (arg === "--") {
+      if (command !== "record") fail("-- is only supported by record");
+      if (!args.length) fail("-- requires a command");
+      options.run = args.splice(0);
     } else if (arg === "--json") {
       options.json = true;
     } else if (arg === "--write") {
@@ -227,6 +253,15 @@ function usage() {
     "  test-manager.mjs status [--root <tests-root>] [--json] [--write]",
     "  test-manager.mjs status --build <build> [--case <case-id> ...] [--root <tests-root>] [--json]",
     "  test-manager.mjs prompt <case-id> [--root <tests-root>] [--json]",
+    "  test-manager.mjs record <case-id> --result <result> --environment <env> --build <build> --data <data>",
+    "                  --executor <who> [--evidence <suite-relative paths>] [--issue <reason>] [--executed-at <utc>] [--root <tests-root>]",
+    "  test-manager.mjs record <case-id> --environment <env> --build <build> --data <data> --executor <who>",
+    "                  [--issue <reason>] [--root <tests-root>] -- <command> [args...]",
+    "",
+    "record -- runs the command without a shell, records PASS on exit 0 and FAIL otherwise, and exits",
+    "with the command's code. The trace, including the last 40 output lines, is written under the",
+    "suite's evidence/ directory: review it for secrets. A command ended by a signal (Ctrl-C or a",
+    "crash) or that cannot start is not recorded.",
   ].join("\n");
 }
 
@@ -490,6 +525,35 @@ function parseStepCaseIds(path) {
   ].map((match) => match[1]);
 }
 
+// Mirror the platform launcher's data-only parsing so a stale Studio path is visible without launching.
+function launcherConfigWarnings(root, platform = process.platform, home = homedir()) {
+  const config = join(root, ".env.local");
+  if (!existsSync(config)) return [];
+  if (lstatSync(config).isSymbolicLink() || !lstatSync(config).isFile()) {
+    return [".env.local must be a regular non-symlink file"];
+  }
+  const values = readFileSync(config, "utf8")
+    .split("\n")
+    .map((line) => line.replace(/\r$/, ""))
+    .filter((line) => line.startsWith("TEST_MANAGER_SKILL_PATH="))
+    .map((line) => line.slice("TEST_MANAGER_SKILL_PATH=".length));
+  if (values.length !== 1 || !values[0]) {
+    return [".env.local must contain exactly one non-empty TEST_MANAGER_SKILL_PATH"];
+  }
+  const value = values[0];
+  const windows = platform === "win32";
+  let target;
+  if (value.startsWith("~/") || (windows && value.startsWith("~\\"))) target = join(home, value.slice(2));
+  else if (value.startsWith("/") || (windows && /^[A-Za-z]:[\\/]/.test(value))) target = value;
+  else return [`.env.local TEST_MANAGER_SKILL_PATH must be absolute or start with ~/: ${value}`];
+  const studio = join(target, "scripts", "test-manager-studio.mjs");
+  const stat = existsSync(studio) ? lstatSync(studio) : null;
+  if (!stat || stat.isSymbolicLink() || !stat.isFile()) {
+    return [`.env.local TEST_MANAGER_SKILL_PATH does not point to an installed Test Manager: ${value}`];
+  }
+  return [];
+}
+
 function inspectRoot(root) {
   const errors = [];
   const warnings = [];
@@ -525,6 +589,8 @@ function inspectRoot(root) {
       suites,
       counts: emptyCounts(),
     };
+
+  warnings.push(...launcherConfigWarnings(root));
 
   const rootMeta = parseFrontmatter(
     readFileSync(join(root, "TESTING.md"), "utf8"),
@@ -745,20 +811,47 @@ function gateIndicator(report) {
   return c.pass > 0 && c.pass === c.cases - c.retired && !c.draft ? "PASS" : "UNKNOWN";
 }
 
+const COMMIT_BUILD = /^([0-9a-f]{7,40})(?![0-9a-z])(.*)$/i;
+
+// A Build names a commit when it starts with 7–40 hex characters; any further text marks it modified.
+function commitBuild(value) {
+  const match = String(value).trim().match(COMMIT_BUILD);
+  return match ? { hash: match[1].toLowerCase(), modified: match[2].trim() !== "" } : null;
+}
+
+// Exact strings always match. A clean commit Build also matches when it is a prefix of the requested
+// commit; one-way matching means one request can never mix two different commits.
+function buildMatch(requested, runBuild) {
+  if (runBuild === requested) return "match";
+  const want = commitBuild(requested);
+  const have = commitBuild(runBuild);
+  if (!want || want.modified || !have || !want.hash.startsWith(have.hash)) return "other";
+  return have.modified ? "modified" : "match";
+}
+
 function candidateStatus(report, build, caseIds) {
   const selected = new Set(caseIds);
   const pending = new Set(selected);
   const suites = [];
   const cases = [];
+  const notCounted = [];
+  const warnings = [...report.warnings];
+  if (commitBuild(build)?.modified) {
+    warnings.push(`requested build ${build} carries a modification suffix and does not identify a clean commit`);
+  }
   for (const suite of report.suites) {
     const scoped = suite.cases.filter((item) => item.state !== "RETIRED" && (!selected.size || selected.has(item.id)));
     if (!scoped.length) continue;
     const ids = new Set(scoped.map((item) => item.id));
     const runs = suite.runs.filter((run) => ids.has(run.caseId));
-    const onBuild = { ...suite, cases: scoped, runs: runs.filter((run) => run.build === build) };
+    const matched = runs.map((run) => [run, buildMatch(build, run.build)]);
+    for (const [run, kind] of matched) {
+      if (kind === "modified") notCounted.push({ runId: run.runId, caseId: run.caseId, build: run.build, result: run.result });
+    }
+    const onBuild = { ...suite, cases: scoped, runs: matched.filter(([, kind]) => kind === "match").map(([run]) => run) };
     suites.push(onBuild);
     const candidateRuns = currentRuns([onBuild]);
-    const historicalRuns = currentRuns([{ runs: runs.filter((run) => run.build !== build) }]);
+    const historicalRuns = currentRuns([{ runs: matched.filter(([, kind]) => kind !== "match").map(([run]) => run) }]);
     for (const item of scoped) {
       pending.delete(item.id);
       const candidate = candidateRuns.get(item.id);
@@ -776,7 +869,90 @@ function candidateStatus(report, build, caseIds) {
   }
   if (pending.size) fail("Unknown or retired Case ID: " + [...pending].join(", "));
   const counts = calculateCounts(suites);
-  return { build, cases, counts, gateIndicator: gateIndicator({ suites, counts }), warnings: report.warnings };
+  return { build, cases, notCounted, counts, gateIndicator: gateIndicator({ suites, counts }), warnings };
+}
+
+function safeCell(value, name, { optional = false } = {}) {
+  const text = String(value ?? "").trim();
+  if (!text && !optional) fail(`${name} is required`);
+  if (text.includes("|") || /[\r\n]/.test(text))
+    fail(`${name} must not contain pipes or newlines`);
+  if (text.length > 500) fail(`${name} is too long`);
+  return text || "—";
+}
+
+// Validate a Run before writing anything. Callers never choose the Run ID; it derives from time and ledger order.
+function prepareRun(root, payload) {
+  const suite = safeCell(payload.suite, "suite");
+  const caseId = safeCell(payload.caseId, "caseId");
+  const environment = safeCell(payload.environment, "environment");
+  const build = safeCell(payload.build, "build");
+  const data = safeCell(payload.data, "data");
+  const result = safeCell(payload.result, "result");
+  const evidence = safeCell(payload.evidence, "evidence", { optional: true });
+  const issue = safeCell(payload.issue, "defect / blocker", { optional: true });
+  const executor = safeCell(payload.executor, "executor");
+  const executedAt = String(payload.executedAt || new Date().toISOString());
+  if (!RESULTS.has(result)) fail(`invalid result: ${result}`);
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(executedAt)) {
+    fail("executedAt must be RFC 3339 UTC");
+  }
+  if ((result === "PASS" || result === "FAIL") && !meaningful(evidence)) {
+    fail(`${result} requires evidence`);
+  }
+  if (
+    ["FAIL", "BLOCKED", "SKIPPED", "INVALID"].includes(result) &&
+    !meaningful(issue)
+  ) {
+    fail(`${result} requires a defect, blocker, waiver, or reason`);
+  }
+
+  const report = inspectRoot(root);
+  if (!report.valid) fail(`test root is invalid: ${report.errors.join("; ")}`);
+  const targetSuite = report.suites.find((item) => item.slug === suite);
+  if (!targetSuite || !targetSuite.cases.some((item) => item.id === caseId)) {
+    fail(`case does not belong to suite: ${suite}/${caseId}`);
+  }
+  const ordinal =
+    targetSuite.runs.filter((run) => run.caseId === caseId).length + 1;
+  const compactTime = executedAt.replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
+  const runId = `${compactTime}-${caseId}-R${ordinal}`;
+  return {
+    root,
+    suitePath: targetSuite.path,
+    runId,
+    result,
+    evidence,
+    row: `| ${runId} | ${caseId} | ${environment} | ${build} | ${data} | ${result} | ${evidence} | ${issue} | ${executedAt} | ${executor} |`,
+  };
+}
+
+// Append one row without rewriting other writers' rows; rollback removes only this row.
+function commitRun(prepared) {
+  const { root, suitePath, runId, result, evidence, row } = prepared;
+  if (["PASS", "FAIL"].includes(result)) {
+    const missing = missingEvidence(suitePath, evidence);
+    if (missing.length) fail("Evidence unavailable: " + missing.join(", "));
+  }
+  const path = join(suitePath, "RUNS.md");
+  const previous = readFileSync(path, "utf8");
+  if (previous.endsWith("\n") && !previous.endsWith("\n\n")) appendFileSync(path, `${row}\n`, "utf8");
+  else atomicWrite(path, `${previous.trimEnd()}\n${row}\n`);
+  const validation = inspectRoot(root);
+  if (!validation.valid) {
+    const lines = readFileSync(path, "utf8").split("\n");
+    const index = lines.lastIndexOf(row);
+    if (index !== -1) lines.splice(index, 1);
+    atomicWrite(path, lines.join("\n"));
+    fail(`run rejected by validation: ${validation.errors.join("; ")}`);
+  }
+  atomicWrite(join(root, "SUITES.md"), registryMarkdown(validation));
+  atomicWrite(join(root, "STATUS.md"), statusMarkdown(validation));
+  return { ok: true, runId };
+}
+
+function appendRun(root, payload) {
+  return commitRun(prepareRun(root, payload));
 }
 
 function registryMarkdown(report) {
@@ -1000,7 +1176,118 @@ function printStatus(report, asJson) {
   console.log(`Quality gate indicator: ${gateIndicator(report)}`);
 }
 
-function main() {
+function caseSuite(root, caseId) {
+  const report = inspectRoot(root);
+  if (!report.valid) fail(`test root is invalid: ${report.errors.join("; ")}`);
+  const suite = report.suites.find((item) => item.cases.some((testCase) => testCase.id === caseId));
+  if (!suite) fail(`Case not found: ${caseId}`);
+  return suite.slug;
+}
+
+function recordPayload(root, caseId, options) {
+  return {
+    suite: caseSuite(root, caseId),
+    caseId,
+    environment: options.environment,
+    build: options.build,
+    data: options.data,
+    executor: options.executor,
+    issue: options.issue,
+  };
+}
+
+function lastLines(text, count = 40) {
+  const lines = text.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n");
+  return lines.slice(-count).join("\n");
+}
+
+function fenced(text) {
+  const longest = Math.max(2, ...[...text.matchAll(/`+/g)].map((match) => match[0].length));
+  const fence = "`".repeat(longest + 1);
+  return `${fence}text\n${text}\n${fence}`;
+}
+
+function shellWord(value) {
+  return /^[A-Za-z0-9_./:=@%+-]+$/.test(value) ? value : JSON.stringify(value);
+}
+
+// Run a gate command once and record its exit status as an ordinary validated Run.
+async function recordCommand(root, caseId, options) {
+  for (const [flag, field] of [["--result", "result"], ["--evidence", "evidence"], ["--executed-at", "executedAt"]]) {
+    if (options[field] !== undefined) fail(`${flag} cannot be combined with -- <command>`);
+  }
+  const base = recordPayload(root, caseId, options);
+  prepareRun(root, { ...base, result: "BLOCKED", issue: base.issue ?? "pre-run check" });
+
+  const startedAt = new Date();
+  const [command, ...args] = options.run;
+  const captured = { stdout: "", stderr: "" };
+  const outcome = await new Promise((resolveOutcome) => {
+    const child = spawn(command, args, { stdio: ["inherit", "pipe", "pipe"] });
+    for (const stream of ["stdout", "stderr"]) {
+      child[stream].on("data", (chunk) => {
+        process[stream].write(chunk);
+        captured[stream] = (captured[stream] + chunk.toString("utf8")).slice(-65536);
+      });
+    }
+    child.on("error", (error) => resolveOutcome({ error }));
+    child.on("close", (code, signal) => resolveOutcome({ code, signal }));
+  });
+  const finishedAt = new Date();
+  if (outcome.error) fail(`could not start command: ${outcome.error.message}; nothing recorded`);
+  if (outcome.signal) {
+    console.error(`test-manager: command ended by ${outcome.signal}; nothing recorded`);
+    process.exitCode = 128 + (osConstants.signals[outcome.signal] ?? 0);
+    return null;
+  }
+
+  const result = outcome.code === 0 ? "PASS" : "FAIL";
+  const issue = base.issue ?? (result === "FAIL" ? `Command exited with code ${outcome.code}` : undefined);
+  const executedAt = startedAt.toISOString();
+  const draft = prepareRun(root, { ...base, result, issue, executedAt, evidence: "pending" });
+  const evidence = `evidence/${draft.runId}/${draft.runId}_${caseId}_trace.md`;
+  const prepared = prepareRun(root, { ...base, result, issue, executedAt, evidence });
+  if (prepared.runId !== draft.runId) fail("run ledger changed while recording; nothing recorded");
+
+  const workspace = realpathSync(dirname(root));
+  const cwd = relative(workspace, realpathSync(process.cwd())).split(sep).join("/") || ".";
+  const trace = [
+    `# Command run ${prepared.runId}`,
+    "",
+    `- Case: ${caseId}`,
+    `- Command: ${options.run.map(shellWord).join(" ")}`,
+    `- Working directory (relative to the test root's workspace): ${cwd}`,
+    `- Started: ${startedAt.toISOString()}`,
+    `- Finished: ${finishedAt.toISOString()}`,
+    `- Exit code: ${outcome.code}`,
+    `- Result: ${result}`,
+    "",
+    "## stdout (last 40 lines)",
+    "",
+    fenced(lastLines(captured.stdout)),
+    "",
+    "## stderr (last 40 lines)",
+    "",
+    fenced(lastLines(captured.stderr)),
+    "",
+  ].join("\n");
+
+  mkdirSync(join(prepared.suitePath, "evidence"), { recursive: true });
+  const runDir = join(prepared.suitePath, "evidence", prepared.runId);
+  mkdirSync(runDir);
+  try {
+    writeFileSync(join(prepared.suitePath, evidence), trace, { encoding: "utf8", flag: "wx" });
+    commitRun(prepared);
+  } catch (error) {
+    rmSync(runDir, { recursive: true, force: true });
+    throw error;
+  }
+  console.log(`Recorded ${prepared.runId} ${result}`);
+  process.exitCode = outcome.code;
+  return { runId: prepared.runId, result };
+}
+
+async function main() {
   const { command, options, positionals } = parseArgs(process.argv.slice(2));
   if (options.help || !command) {
     console.log(usage());
@@ -1049,6 +1336,9 @@ function main() {
           const history = item.historical ? ` (historical: ${item.historical.result} on ${item.historical.build}, ${item.historical.runId})` : "";
           console.log(`${item.caseId}: ${item.result}${item.runId ? " " + item.runId : ""}${history}`);
         }
+        for (const run of snapshot.notCounted) {
+          console.log(`Not counted (modified build): ${run.runId} ${run.caseId} ${run.result} on ${run.build}`);
+        }
         for (const warning of snapshot.warnings) console.log("Warning: " + warning);
       }
       return;
@@ -1058,6 +1348,23 @@ function main() {
       atomicWrite(join(options.root, "STATUS.md"), statusMarkdown(report));
     }
     printStatus(report, options.json);
+    return;
+  }
+
+  if (command === "record") {
+    if (positionals.length !== 1) fail("record requires exactly one Case ID");
+    const caseId = positionals[0];
+    if (options.run) {
+      await recordCommand(options.root, caseId, options);
+      return;
+    }
+    const result = appendRun(options.root, {
+      ...recordPayload(options.root, caseId, options),
+      result: options.result,
+      evidence: options.evidence,
+      executedAt: options.executedAt,
+    });
+    console.log(`Recorded ${result.runId} ${options.result}`);
     return;
   }
 
@@ -1091,16 +1398,15 @@ function main() {
 }
 
 if (basename(process.argv[1] ?? "") === "test-manager.mjs") {
-  try {
-    main();
-  } catch (error) {
+  main().catch((error) => {
     console.error(`test-manager: ${error.message}`);
     process.exitCode = 1;
-  }
+  });
 }
 
 export {
   RESULTS,
+  appendRun,
   atomicWrite,
   buildRunnerPrompt,
   createSuite,
@@ -1108,11 +1414,13 @@ export {
   gateIndicator,
   initialize,
   inspectRoot,
+  launcherConfigWarnings,
   loadRunnerPromptTemplate,
   meaningful,
   missingEvidence,
   portableSkillPath,
   registryMarkdown,
   renderRunnerPromptTemplate,
+  safeCell,
   statusMarkdown,
 };

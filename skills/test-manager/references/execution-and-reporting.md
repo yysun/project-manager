@@ -85,7 +85,9 @@ Severity reflects impact; priority reflects scheduling. Suggested severity:
 
 ## Exit gate and release recommendation
 
-Use `status --build <exact-build>` to list each active case with its candidate result and latest result on another build. Repeat `--case <id>` to select the applicable cases for a narrower decision. This report is read-only. Record the reason for the selected scope with the release decision.
+Use `status --build <candidate>` to list each active case with its candidate result and latest result on another build. Pass the candidate's full commit hash: runs whose Build is a clean 7–40 character hex prefix of it count, and runs on that commit with a modification suffix are listed as not counted so a dirty-tree result cannot support the decision silently. An exact Build string still matches itself. Repeat `--case <id>` to select the applicable cases for a narrower decision. This report is read-only. Record the reason for the selected scope with the release decision.
+
+Record an automated gate, such as a project's release check or full test command, with `record <case-id> … -- <command>`. It runs the command once without a shell from the current directory (on Windows, call `.cmd` shims through `cmd /c`). Exit 0 becomes PASS and any other exit becomes FAIL, with the trace as evidence. Triage a FAIL as product, environment, or test defect as usual; the exit code alone does not classify it.
 
 The indicator evaluates every selected case. P0 failures take precedence over P0 blockers. Other failures or blockers require review. A P0 without a pass keeps the gate unready. An empty scope, draft, skipped, invalid, or unrun result cannot produce a green gate. An authorized waiver belongs to the release decision and remains visible.
 

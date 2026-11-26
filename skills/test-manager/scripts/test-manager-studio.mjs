@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Responsibility: serve Test Manager's local Kanban, Timeline, and immutable Run API.
 // Security: bind only to loopback and require the generated bearer token for every API route.
-// Recent change: project core-generated Runner Prompts into Studio Case detail.
+// Run appends delegate to the shared core path so Studio and the CLI apply identical rules.
 
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
@@ -10,16 +10,15 @@ import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
 import {
-  RESULTS,
+  appendRun,
   atomicWrite,
   buildRunnerPrompt,
   currentRuns,
   gateIndicator,
   inspectRoot,
   loadRunnerPromptTemplate,
-  meaningful,
-  missingEvidence,
   registryMarkdown,
+  safeCell,
   statusMarkdown,
 } from "./test-manager.mjs";
 
@@ -113,15 +112,6 @@ function readBody(request) {
   });
 }
 
-function safeCell(value, name, { optional = false } = {}) {
-  const text = String(value ?? "").trim();
-  if (!text && !optional) fail(`${name} is required`);
-  if (text.includes("|") || /[\r\n]/.test(text))
-    fail(`${name} must not contain pipes or newlines`);
-  if (text.length > 500) fail(`${name} is too long`);
-  return text || "—";
-}
-
 function validDate(value, name, { optional = false } = {}) {
   const text = String(value ?? "").trim();
   if (!text && optional) return "UNPLANNED";
@@ -195,61 +185,6 @@ function updateCase(root, payload) {
   atomicWrite(join(root, "SUITES.md"), registryMarkdown(validation));
   atomicWrite(join(root, "STATUS.md"), statusMarkdown(validation));
   return { ok: true, caseId, state, plannedStart, plannedEnd };
-}
-
-function appendRun(root, payload) {
-  const suite = safeCell(payload.suite, "suite");
-  const caseId = safeCell(payload.caseId, "caseId");
-  const environment = safeCell(payload.environment, "environment");
-  const build = safeCell(payload.build, "build");
-  const data = safeCell(payload.data, "data");
-  const result = safeCell(payload.result, "result");
-  const evidence = safeCell(payload.evidence, "evidence", { optional: true });
-  const issue = safeCell(payload.issue, "defect / blocker", { optional: true });
-  const executor = safeCell(payload.executor, "executor");
-  const executedAt = String(payload.executedAt || new Date().toISOString());
-  if (!RESULTS.has(result)) fail(`invalid result: ${result}`);
-  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(executedAt)) {
-    fail("executedAt must be RFC 3339 UTC");
-  }
-  if ((result === "PASS" || result === "FAIL") && !meaningful(evidence)) {
-    fail(`${result} requires evidence`);
-  }
-  if (
-    ["FAIL", "BLOCKED", "SKIPPED", "INVALID"].includes(result) &&
-    !meaningful(issue)
-  ) {
-    fail(`${result} requires a defect, blocker, waiver, or reason`);
-  }
-
-  const report = inspectRoot(root);
-  if (!report.valid) fail(`test root is invalid: ${report.errors.join("; ")}`);
-  const targetSuite = report.suites.find((item) => item.slug === suite);
-  if (!targetSuite || !targetSuite.cases.some((item) => item.id === caseId)) {
-    fail(`case does not belong to suite: ${suite}/${caseId}`);
-  }
-  if (["PASS", "FAIL"].includes(result)) {
-    const missing = missingEvidence(targetSuite.path, evidence);
-    if (missing.length) fail("Evidence unavailable: " + missing.join(", "));
-  }
-  const ordinal =
-    targetSuite.runs.filter((run) => run.caseId === caseId).length + 1;
-  const compactTime = executedAt.replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
-  const runId = `${compactTime}-${caseId}-R${ordinal}`;
-  const path = join(root, suite, "RUNS.md");
-  const previous = readFileSync(path, "utf8");
-  const row = `| ${runId} | ${caseId} | ${environment} | ${build} | ${data} | ${result} | ${evidence} | ${issue} | ${executedAt} | ${executor} |`;
-  const updated = `${previous.trimEnd()}\n${row}\n`;
-
-  atomicWrite(path, updated);
-  const validation = inspectRoot(root);
-  if (!validation.valid) {
-    atomicWrite(path, previous);
-    fail(`run rejected by validation: ${validation.errors.join("; ")}`);
-  }
-  atomicWrite(join(root, "SUITES.md"), registryMarkdown(validation));
-  atomicWrite(join(root, "STATUS.md"), statusMarkdown(validation));
-  return { ok: true, runId };
 }
 
 function statePayload(root) {

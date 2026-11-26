@@ -42,6 +42,8 @@ node <absolute-skill-dir>/scripts/test-manager.mjs validate [--root <tests-root>
 node <absolute-skill-dir>/scripts/test-manager.mjs status [--root <tests-root>] [--json] [--write]
 node <absolute-skill-dir>/scripts/test-manager.mjs status --build <candidate> [--case <case-id> ...] [--root <tests-root>] [--json]
 node <absolute-skill-dir>/scripts/test-manager.mjs prompt <case-id> [--root <tests-root>] [--json]
+node <absolute-skill-dir>/scripts/test-manager.mjs record <case-id> --result <result> --environment <env> --build <build> --data <data> --executor <who> [--evidence <suite-relative paths>] [--issue <reason>] [--executed-at <utc>] [--root <tests-root>]
+node <absolute-skill-dir>/scripts/test-manager.mjs record <case-id> --environment <env> --build <build> --data <data> --executor <who> [--issue <reason>] [--root <tests-root>] -- <command> [args...]
 node <absolute-skill-dir>/scripts/test-manager-studio.mjs [--root <tests-root>] [--port <port>] [--no-open]
 ```
 
@@ -78,7 +80,7 @@ Infer the appropriate route from the user's goal; do not require command syntax.
 Launch Studio when the user asks to show or manage the test board, Kanban, Timeline, schedule, or run history. It binds to loopback only and prints a tokenized URL.
 
 - `init` creates `RUNNER_PROMPT.md`, `studio.sh`, `studio.cmd`, `.env.local`, and `.gitignore` in the managed test root. From that root, use `./studio.sh` on macOS/Linux or `studio.cmd` on Windows; both pass the root explicitly to the installed Studio.
-- `.env.local` contains only the installed skill path and is ignored by Git. `init` uses `~/...` when the skill is inside the current home directory and an absolute path otherwise. Launchers parse it as data, never source or execute it, expand only a leading `~/` (`~\` is also accepted by `studio.cmd`), and reject missing, duplicate, other relative, or invalid paths.
+- `.env.local` contains only the installed skill path and is ignored by Git. `validate` warns, without invalidating the root, when that path is malformed or no longer contains an installed Test Manager. `init` uses `~/...` when the skill is inside the current home directory and an absolute path otherwise. Launchers parse it as data, never source or execute it, expand only a leading `~/` (`~\` is also accepted by `studio.cmd`), and reject missing, duplicate, other relative, or invalid paths.
 
 - **Kanban** separates case design state from the latest run result: Draft, Ready/Not run, Passed, Failed, Blocked, and Other.
 - The Studio defaults to `All suites`. Its Suite toolbar filter scopes Kanban, Timeline, Runs, and run entry to one Suite when selected; aggregate metrics and the release gate remain root-wide.
@@ -92,7 +94,7 @@ Launch Studio when the user asks to show or manage the test board, Kanban, Timel
 
 - `TESTING.md`, optional `RUNNER_PROMPT.md`, `SUITE.md`, `CASES.md`, and `RUNS.md` are authoritative. `RUNNER_PROMPT.md` controls presentation only; `SUITES.md` is the suite registry and `STATUS.md` is derived.
 - Case design state is `DRAFT / READY / RETIRED`. Execution result is `PASS / FAIL / BLOCKED / SKIPPED / INVALID`. Never conflate readiness with result.
-- For a release decision, use `status --build` with the exact build from the ledger. Repeat `--case` for an explicitly scoped decision. Unscoped status summarizes the last recorded run across builds.
+- For a release decision, use `status --build` with the candidate's full commit hash, or with the exact Build string from the ledger. A run whose Build is a clean 7–40 character hex prefix of the requested commit counts. A Build with any suffix after the commit (dirty tree, worktree, annotation) is reported under not counted and never contributes. Repeat `--case` for an explicitly scoped decision. Unscoped status summarizes the last recorded run across builds.
 - `PASS` requires observable evidence for every applicable branch and prohibited side effect. Record an unexecuted branch and the evidence already gathered; a partial run cannot pass the full case. `FAIL` and `BLOCKED` require a defect, blocker, or explicit reason. `INVALID` does not count as executed coverage.
 - A case is not ready without a stable ID, objective, risk or requirement link, preconditions, data needs, expected outcome/oracle, priority, and test type.
 - A run records environment, build, data identity, executor, time, result, and evidence. Preserve prior runs; correction or retest creates a new Run ID.
@@ -143,6 +145,7 @@ Do not encode CSS selectors, coordinates, or transient button locations as busin
 ## Mutation and validation
 
 - Use `init`, `create-suite`, and `status --write` for their structural or derived changes. Edit authoritative Markdown deliberately, then run `validate` and `status --write`.
+- Append runs with `record` (CLI) or the Studio form; both apply the same validation and never accept a caller-chosen Run ID. `record … -- <command>` runs an automated gate once without a shell, records PASS on exit 0 and FAIL otherwise, writes a trace with the last 40 output lines under the suite's `evidence/`, and exits with the command's code. A command ended by a signal or that cannot start records nothing. Review the trace for secrets before committing `.tests`.
 - Preserve user-authored content and unrelated suites. Never replace a populated root, silently rename stable IDs, or delete evidence during cleanup.
 - Store secrets nowhere under `.tests`. Use opaque test-data IDs and redact tokens, credentials, personal data, payment details, and screenshots as needed.
 - If execution changes external state, confirm the environment and authorized data scope before the first write. Stop on uncertain submission state before retrying a non-idempotent action.
