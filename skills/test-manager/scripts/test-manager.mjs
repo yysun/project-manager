@@ -528,8 +528,9 @@ function parseStepCaseIds(path) {
 // Mirror the platform launcher's data-only parsing so a stale Studio path is visible without launching.
 function launcherConfigWarnings(root, platform = process.platform, home = homedir()) {
   const config = join(root, ".env.local");
-  if (!existsSync(config)) return [];
-  if (lstatSync(config).isSymbolicLink() || !lstatSync(config).isFile()) {
+  const configStat = lstatSync(config, { throwIfNoEntry: false });
+  if (!configStat) return [];
+  if (configStat.isSymbolicLink() || !configStat.isFile()) {
     return [".env.local must be a regular non-symlink file"];
   }
   const values = readFileSync(config, "utf8")

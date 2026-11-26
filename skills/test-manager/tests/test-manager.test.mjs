@@ -917,5 +917,8 @@ test("validate warns about a stale or malformed Studio skill path", () => {
   symlinkSync(join(home, "skill"), config);
   assert.match(launcherConfigWarnings(root).join("\n"), /regular non-symlink/);
   rmSync(config);
+  symlinkSync(join(workspace, "missing-env"), config);
+  assert.match(launcherConfigWarnings(root).join("\n"), /regular non-symlink/);
+  rmSync(config);
   assert.deepEqual(launcherConfigWarnings(root), []);
 });

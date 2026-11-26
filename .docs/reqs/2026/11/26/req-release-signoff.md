@@ -42,14 +42,14 @@ Every part of that view is validated against Cases and Runs, not maintained by h
 
 ### Without stored-format changes
 
-- [ ] `status --build` matches a run whose Build is a hex prefix of, or equal to, the requested commit
+- [x] `status --build` matches a run whose Build is a hex prefix of, or equal to, the requested commit
   hash. It reports runs whose Build carries a dirty or modified suffix as not counting toward the
   candidate, and names them.
-- [ ] A CLI command appends a validated Run row (same rules as the Studio form) and refuses PASS
+- [x] A CLI command appends a validated Run row (same rules as the Studio form) and refuses PASS
   without evidence. A variant runs a given command and records PASS or FAIL from its exit code, with a
   short evidence summary under the suite's `evidence/<run-id>/`.
-- [ ] `validate` warns when `.env.local` names a `TEST_MANAGER_SKILL_PATH` that does not exist.
-- [ ] Existing roots, including shiqu's current `.tests`, validate unchanged and produce the same
+- [x] `validate` warns when `.env.local` names a `TEST_MANAGER_SKILL_PATH` that does not exist.
+- [x] Existing roots, including shiqu's current `.tests`, validate unchanged and produce the same
   per-build results.
 
 ### Needs a stored-format decision (see Blocking Questions)

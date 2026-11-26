@@ -110,6 +110,11 @@ workaround. Nothing in this plan adds a file, field, or directory to the stored 
   living docs. Verified with Test Manager suites on the staged tree (23/23) and the shiqu
   compatibility probe (all 15 recorded Build strings identical; only `notCounted` and suffixed-request
   warnings added).
+- Milestone `8057fce`: prefix matching now counts only for full 40-hex requests (CR finding).
+- After VR: a dangling-symlink `.env.local` now warns as well.
+- CR passed (independent reviewer, 2 rounds). VR is incomplete: the four in-scope criteria are
+  complete, and the four stored-format criteria are blocked on REQ Blocking Question 1. DD and GC
+  wait for that decision.
 - Installed unit: `~/.agents/skills/test-manager` is a standalone symlink to the source. No
   `project-manager@personal` Codex plugin is installed, so there's nothing to refresh.
 
