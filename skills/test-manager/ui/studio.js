@@ -311,7 +311,7 @@ function renderReleases() {
   if (!releases.some((item) => item.release === state.release)) state.release = releases[releases.length - 1].release;
   const release = releases.find((item) => item.release === state.release);
   const picker = releases.length > 1
-    ? `<select id="release-picker" aria-label="Select release">${releases.map((item) => `<option${item.release === release.release ? " selected" : ""}>${escapeHtml(item.release)}</option>`).join("")}</select>`
+    ? `<select id="release-picker" aria-label="Select release">${releases.map((item) => `<option value="${escapeHtml(item.release)}"${item.release === release.release ? " selected" : ""}>${escapeHtml(item.release)}</option>`).join("")}</select>`
     : "";
   const result = (item) => `<span class="result ${escapeHtml(item.result)}">${escapeHtml(item.result)}</span>${item.afterDecision ? '<br><span class="hint">recorded after decision</span>' : ""}`;
   const waiver = (item) => item.waiver

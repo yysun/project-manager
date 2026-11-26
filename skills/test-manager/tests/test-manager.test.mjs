@@ -1013,6 +1013,13 @@ test("release validation rejects authoring mistakes and tolerates later retireme
   assert.match(errors(), /waiver names unknown Case CHECKOUT-C009/);
   writeFileSync(join(root, "RELEASES.md"), "# Releases\n");
   assert.match(errors(), /schema test-manager\/releases\/v1/);
+  write(release("1.0", { extra: "- Decision: GO\n" }) + "\n### Scope\n\n| Target | Scope | Reason |\n| --- | --- | --- |\n");
+  assert.match(errors(), /duplicate label Decision/);
+  assert.match(errors(), /duplicate Scope section/);
+  rmSync(join(root, "RELEASES.md"));
+  symlinkSync(join(root, "missing-releases.md"), join(root, "RELEASES.md"));
+  assert.match(errors(), /RELEASES.md must be a regular non-symlink file/);
+  rmSync(join(root, "RELEASES.md"));
 
   write(release("1.0", { decision: "GO", decidedAt: "2026-09-01T01:30:00Z",
     scope: [["checkout", "IN", "every release"], ["CHECKOUT-C002", "IN", "fix ships"]],
@@ -1033,6 +1040,9 @@ test("release validation rejects authoring mistakes and tolerates later retireme
   const after = statusFor("1.0");
   assert.deepEqual(after.retired.map((item) => item.caseId), ["CHECKOUT-C002"]);
   assert.deepEqual(after.cases.map((item) => item.caseId), ["CHECKOUT-C001"]);
+  writeFileSync(join(suite, "CASES.md"), readFileSync(join(suite, "CASES.md"), "utf8") + "\n## CHECKOUT-C003 — Draft\n\n- State: DRAFT\n- Priority: P3\n- Type: UI\n- Requirement / Risk: UNDEFINED\n- Automation: MANUAL\n- Owner: QA\n");
+  assert.ok(inspectRoot(root).warnings.some((warning) => /DRAFT case/.test(warning)));
+  assert.equal(statusFor("1.0").warnings.some((warning) => /DRAFT case/.test(warning)), false);
 
   write(release("1.0", { decision: "GO", decidedAt: "2026-09-02", scope: [["legacy", "IN", "legacy path"]] }));
   assert.ok(statusFor("1.0").warnings.some((warning) => /records GO with unresolved Cases: LEGACY-C001/.test(warning)));

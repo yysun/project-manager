@@ -935,7 +935,11 @@ function isDecisionTime(value) {
 // decided record never needs rewriting.
 function parseReleases(root, suites, allCases, errors, warnings) {
   const path = join(root, RELEASES_FILE);
-  if (!existsSync(path)) return [];
+  if (!lstatSync(path, { throwIfNoEntry: false })) return [];
+  if (!existsSync(path)) {
+    errors.push(`${RELEASES_FILE} must be a regular non-symlink file: ${path}`);
+    return [];
+  }
   if (!assertRegular(path, RELEASES_FILE, errors)) return [];
   const content = readFileSync(path, "utf8");
   const meta = parseFrontmatter(content);
@@ -958,7 +962,14 @@ function parseReleases(root, suites, allCases, errors, warnings) {
 
     const head = block.split(/^### /m)[0];
     const labels = {};
-    for (const match of head.matchAll(/^- ([A-Za-z][A-Za-z /]*?):\s*(.*)$/gm)) labels[match[1].trim()] = match[2].trim();
+    for (const match of head.matchAll(/^- ([A-Za-z][A-Za-z /]*?):\s*(.*)$/gm)) {
+      const key = match[1].trim();
+      if (RELEASE_LABELS.includes(key) && labels[key] !== undefined) errors.push(`${label}: duplicate label ${key}`);
+      labels[key] = match[2].trim();
+    }
+    for (const section of ["Scope", "Waivers", "Residual risk"]) {
+      if ((block.match(new RegExp(`^### ${section}\\s*$`, "gm")) ?? []).length > 1) errors.push(`${label}: duplicate ${section} section`);
+    }
     for (const required of RELEASE_LABELS) {
       if (labels[required] === undefined || labels[required] === "") errors.push(`${label}: missing label ${required}`);
     }
@@ -1087,7 +1098,12 @@ function releaseStatus(report, name) {
     };
   });
   const unresolved = cases.filter((item) => item.result !== "PASS" && !item.waiver).map((item) => item.caseId);
-  const warnings = [...snapshot.warnings];
+  // Keep this release's own warnings; unrelated root warnings stay in validate and status.
+  const own = `${RELEASES_FILE} ${release.name}:`;
+  const warnings = [
+    ...report.warnings.filter((warning) => warning.startsWith(own)),
+    ...snapshot.warnings.filter((warning) => !report.warnings.includes(warning)),
+  ];
   if (release.decision === "GO" && unresolved.length) {
     warnings.push(`release ${release.name} records GO with unresolved Cases: ${unresolved.join(", ")}`);
   }
