@@ -17,13 +17,14 @@ workaround. Nothing in this plan adds a file, field, or directory to the stored 
 ## Decisions
 
 - **Build matching (read-only, derived).** A requested build matches a run when the strings are
-  equal, as today. In addition, when both the request and the run's Build are lowercase-normalised
-  7–40 character hex commits, a run whose hex is a prefix of, or equal to, the requested hash
-  matches. The direction is one-way, as the REQ states, so one request can never match two
+  equal, as today. In addition, when the request is a full 40-hex commit and the run's Build is a
+  lowercase-normalised clean commit of 7–40 hex characters, a run whose hex is a prefix of, or
+  equal to, the requested hash matches. This was narrowed from any 7–40 hex request after CR. It
+  stops numeric build IDs such as `20261126` from counting toward `2026112601`. The direction is one-way, as the REQ states, so one request can never match two
   different commits. Pass the full commit hash for a release decision.
   A run whose Build starts with a matching 7–40 hex commit and then carries further text
   (`+worktree.…`, ` + working tree`, `+development`, …) doesn't count toward the candidate. Runs
-  like this for in-scope Cases are listed under `notCounted`. When the requested build itself starts
+  like this for in-scope Cases are listed under `notCounted`, for any hex request. When the requested build itself starts
   with a hex commit and carries a suffix, status warns that it doesn't identify a clean commit.
   Results only change for a root where one recorded clean hex Build is a prefix of another. That's
   the purpose of criterion 1, and shiqu has no such pair.
@@ -99,9 +100,18 @@ workaround. Nothing in this plan adds a file, field, or directory to the stored 
   exit gate build matching and recording automated gates.
 - [x] Compatibility probe: run the new helper read-only against `shiqu-docker/.tests` and the
   base-commit helper on the same root. Pass by the probe acceptance rule in Decisions.
-- [ ] E2E: execute `.docs/tests/test-release-signoff.md` in a temporary workspace.
-- [ ] Installed unit: confirm `~/.agents/skills/test-manager` is still the standalone symlink to the
+- [x] E2E: execute `.docs/tests/test-release-signoff.md` in a temporary workspace.
+- [x] Installed unit: confirm `~/.agents/skills/test-manager` is still the standalone symlink to the
   source, and refresh `project-manager@personal` if a Codex plugin installation exists.
+
+## Progress
+
+- Milestone `401694a`: build matching, `record`, shared append path, `.env.local` warning, tests,
+  living docs. Verified with Test Manager suites on the staged tree (23/23) and the shiqu
+  compatibility probe (all 15 recorded Build strings identical; only `notCounted` and suffixed-request
+  warnings added).
+- Installed unit: `~/.agents/skills/test-manager` is a standalone symlink to the source. No
+  `project-manager@personal` Codex plugin is installed, so there's nothing to refresh.
 
 ## Validation
 

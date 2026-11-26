@@ -819,14 +819,16 @@ function commitBuild(value) {
   return match ? { hash: match[1].toLowerCase(), modified: match[2].trim() !== "" } : null;
 }
 
-// Exact strings always match. A clean commit Build also matches when it is a prefix of the requested
-// commit; one-way matching means one request can never mix two different commits.
+// Exact strings always match. A clean commit Build also matches when it is a prefix of a full 40-hex
+// requested commit, so numeric build IDs never prefix-match and one request never mixes two commits.
+// Suffixed runs on the requested commit are reported for any hex request but never counted.
 function buildMatch(requested, runBuild) {
   if (runBuild === requested) return "match";
   const want = commitBuild(requested);
   const have = commitBuild(runBuild);
   if (!want || want.modified || !have || !want.hash.startsWith(have.hash)) return "other";
-  return have.modified ? "modified" : "match";
+  if (have.modified) return "modified";
+  return want.hash.length === 40 ? "match" : "other";
 }
 
 function candidateStatus(report, build, caseIds) {

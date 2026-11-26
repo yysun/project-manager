@@ -187,7 +187,7 @@ Use a unique Run ID such as `20260828T153000Z-CHECKOUT-C001-R1`. `Executed At` i
 
 Use `—` only where a field is genuinely not applicable. Never overwrite an earlier row to reflect a retest. Link the new run or defect history instead.
 
-Record `Build` as the commit hash of the tested build when one exists. Append any modification, such as a dirty working tree or a worktree, after the hash (for example `cd412ed6 + working tree`) rather than omitting it. Candidate status counts a clean hash that prefixes the requested commit and lists a suffixed Build as not counted.
+Record `Build` as the commit hash of the tested build when one exists. Append any modification, such as a dirty working tree or a worktree, after the hash (for example `cd412ed6 + working tree`) rather than omitting it. Candidate status counts a clean hash that prefixes a requested full commit hash and lists a suffixed Build as not counted.
 
 Append rows with `test-manager.mjs record` or the Studio form; both validate the row and derive the Run ID. `record … -- <command>` records an automated gate from its exit code and stores its trace as `evidence/<run-id>/<run-id>_<case-id>_trace.md`.
 

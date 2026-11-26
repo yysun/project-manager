@@ -779,12 +779,16 @@ test("candidate status matches clean commit prefixes and names modified builds",
   const onShort = status(short);
   assert.deepEqual(onShort.cases.map((item) => item.result), ["PASS", "NOT_RUN"]);
   assert.equal(onShort.cases[1].historical.build, full.toUpperCase());
+  assert.deepEqual(onShort.notCounted.map((item) => item.runId), [dirty]);
+  assert.deepEqual(status(short.slice(0, 7)).cases.map((item) => item.result), ["NOT_RUN", "NOT_RUN"]);
 
   const exactDirty = status(short + " + working tree");
   assert.deepEqual(exactDirty.cases.map((item) => item.result), ["NOT_RUN", "PASS"]);
   assert.deepEqual(exactDirty.notCounted, []);
   assert.ok(exactDirty.warnings.some((warning) => /does not identify a clean commit/.test(warning)));
 
+  appendRun(root, { ...run, caseId: "CHECKOUT-C002", build: "20261126", executedAt: "2026-09-01T03:30:00Z" });
+  assert.equal(status("2026112601").cases[1].result, "NOT_RUN");
   for (const build of ["1", "abc123"]) {
     appendRun(root, { ...run, caseId: "CHECKOUT-C001", build, executedAt: "2026-09-01T04:00:00Z" });
     const request = build + "f".repeat(40 - build.length);
