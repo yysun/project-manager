@@ -922,3 +922,183 @@ test("validate warns about a stale or malformed Studio skill path", () => {
   rmSync(config);
   assert.deepEqual(launcherConfigWarnings(root), []);
 });
+
+const FULL = "cd412ed6" + "a".repeat(32);
+
+function releasesFile(sections) {
+  return `---\nschema: test-manager/releases/v1\n---\n\n# Releases\n\n${sections.join("\n")}`;
+}
+
+function release(name, { candidate = FULL, owner = "Release owner", decision = "UNDECIDED", decidedAt = "—",
+  scope = [], waivers = [], risk = "- Long sessions rely on automated coverage.", extra = "" } = {}) {
+  const scopeRows = scope.map(([target, value, reason]) => `| ${target} | ${value} | ${reason} |`).join("\n");
+  const waiverRows = waivers.map((row) => `| ${row.join(" | ")} |`).join("\n");
+  return `## ${name}\n\n- Candidate: ${candidate}\n- Decision owner: ${owner}\n- Decision: ${decision}\n- Decided at: ${decidedAt}\n${extra}\n### Scope\n\n| Target | Scope | Reason |\n| ------ | ----- | ------ |\n${scopeRows}\n\n### Waivers\n\n| Case ID | Reason | Impact | Expiry | Decision owner |\n| ------- | ------ | ------ | ------ | -------------- |\n${waiverRows}\n\n### Residual risk\n\n${risk}\n`;
+}
+
+function releaseFixture() {
+  const context = twoCaseFixture();
+  const { root, suite } = context;
+  createSuite(root, "legacy", "Legacy");
+  writeFileSync(join(root, "legacy", "CASES.md"), readyCase().replaceAll("CHECKOUT", "LEGACY").replace("Priority: P0", "Priority: P1"));
+  const run = { suite: "checkout", environment: "qa", data: "sample", executor: "QA", evidence: "receipt.txt" };
+  appendRun(root, { ...run, caseId: "CHECKOUT-C001", build: "cd412ed6", result: "PASS", executedAt: "2026-09-01T01:00:00Z" });
+  appendRun(root, { ...run, caseId: "CHECKOUT-C002", build: FULL, result: "FAIL", issue: "DEF-1", executedAt: "2026-09-01T02:00:00Z" });
+  return { ...context, statusFor: (name) => JSON.parse(cli(["status", "--root", root, "--json", "--release", name]).stdout) };
+}
+
+test("release records derive scope, results, waivers, and unresolved Cases", () => {
+  const { root, statusFor } = releaseFixture();
+  writeFileSync(join(root, "RELEASES.md"), releasesFile([
+    release("1.0", { scope: [["checkout", "IN", "every release"], ["CHECKOUT-C002", "OUT", "not shipped"]],
+      extra: "- Tag: v1.0\n- Artifact digest: sha256:abc\n" }),
+    release("1.1", { scope: [["checkout", "IN", "every release"], ["legacy", "OUT", "frozen"]],
+      waivers: [["CHECKOUT-C002", "known flake", "low", "1.2", "Release owner"]] }),
+    release("Q4 launch", { candidate: "UNDEFINED", scope: [["CHECKOUT-C001", "IN", "launch path"]] }),
+  ]));
+  assert.equal(inspectRoot(root).valid, true, inspectRoot(root).errors.join("\n"));
+
+  const first = statusFor("1.0");
+  assert.deepEqual(first.cases.map((item) => [item.caseId, item.result, item.reason]), [["CHECKOUT-C001", "PASS", "every release"]]);
+  assert.deepEqual(first.excluded.map((item) => [item.caseId, item.reason]), [["CHECKOUT-C002", "not shipped"]]);
+  assert.deepEqual(first.unassigned.map((item) => item.caseId), ["LEGACY-C001"]);
+  assert.equal(first.gateIndicator, "PASS");
+  assert.deepEqual(first.unresolved, []);
+
+  const second = statusFor("1.1");
+  assert.deepEqual(second.cases.map((item) => item.result), ["PASS", "FAIL"]);
+  assert.equal(second.cases[1].waiver.reason, "known flake");
+  assert.equal(second.gateIndicator, "FAIL", "a waiver never clears a P0 failure from the gate");
+  assert.deepEqual(second.unresolved, []);
+  assert.deepEqual(second.excluded.map((item) => item.caseId), ["LEGACY-C001"]);
+
+  const noCandidate = statusFor("Q4 launch");
+  assert.equal(noCandidate.candidate, null);
+  assert.equal(noCandidate.gateIndicator, "UNKNOWN");
+  assert.deepEqual(noCandidate.unresolved, ["CHECKOUT-C001"]);
+
+  const text = cli(["status", "--root", root, "--release", "1.1"]).stdout;
+  assert.match(text, /^Release 1\.1: FAIL on cd412ed6a+ · decision UNDECIDED$/m);
+  assert.match(text, /CHECKOUT-C002: FAIL .* \[waived: known flake; impact: low; expires: 1\.2; owner: Release owner\]/);
+  assert.match(text, /^Residual risk:\n- Long sessions/m);
+  for (const extra of [["--build", FULL], ["--case", "CHECKOUT-C001"], ["--write"]]) {
+    assert.notEqual(cli(["status", "--root", root, "--release", "1.1", ...extra]).status, 0);
+  }
+  assert.match(cli(["status", "--root", root, "--release", "9.9"]).stderr, /Unknown release: 9\.9/);
+
+  assert.equal(cli(["status", "--root", root, "--write"]).status, 0);
+  const status = readFileSync(join(root, "STATUS.md"), "utf8");
+  assert.match(status, /^- Release 1\.0: PASS on cd412ed6a+ · decision UNDECIDED$/m);
+  assert.match(status, /^- Release Q4 launch: UNKNOWN on no candidate · decision UNDECIDED$/m);
+  assert.doesNotMatch(readFileSync(join(root, "STATUS.md"), "utf8"), /unrecognized/);
+  assert.deepEqual(inspectRoot(root).warnings, []);
+});
+
+test("release validation rejects authoring mistakes and tolerates later retirement", () => {
+  const { root, suite, statusFor } = releaseFixture();
+  const write = (...sections) => writeFileSync(join(root, "RELEASES.md"), releasesFile(sections));
+  const errors = () => inspectRoot(root).errors.join("\n");
+  write(release("1.0", { scope: [["NOPE-C001", "IN", "typo"], ["checkout", "MAYBE", ""]] }), release("1.0"));
+  assert.match(errors(), /unknown scope target NOPE-C001/);
+  assert.match(errors(), /scope for checkout must be IN or OUT/);
+  assert.match(errors(), /scope for checkout needs a Reason/);
+  assert.match(errors(), /duplicate release/);
+  write(release("1.0", { decision: "GO", owner: "UNASSIGNED", candidate: "UNDEFINED" }));
+  assert.match(errors(), /GO needs a Candidate/);
+  assert.match(errors(), /GO needs a Decision owner/);
+  assert.match(errors(), /GO needs a Decided at date/);
+  write(release("1.0", { decision: "SHIP", decidedAt: "yesterday", waivers: [["CHECKOUT-C009", "x", "y", "z", "o"]] }));
+  assert.match(errors(), /Decision must be UNDECIDED, GO, or NO_GO/);
+  assert.match(errors(), /Decided at must be/);
+  assert.match(errors(), /waiver names unknown Case CHECKOUT-C009/);
+  writeFileSync(join(root, "RELEASES.md"), "# Releases\n");
+  assert.match(errors(), /schema test-manager\/releases\/v1/);
+
+  write(release("1.0", { decision: "GO", decidedAt: "2026-09-01T01:30:00Z",
+    scope: [["checkout", "IN", "every release"], ["CHECKOUT-C002", "IN", "fix ships"]],
+    waivers: [["CHECKOUT-C002", "accepted", "low", "1.1", "Release owner"]] }));
+  assert.equal(inspectRoot(root).valid, true, errors());
+  const decided = statusFor("1.0");
+  assert.equal(decided.cases[1].afterDecision, true);
+  assert.equal(decided.cases[0].afterDecision, false);
+  assert.ok(decided.warnings.some((warning) => /recorded after the decision: .*CHECKOUT-C002-R1/.test(warning)));
+
+  const studio = updateCase(root, { suite: "checkout", caseId: "CHECKOUT-C002", state: "RETIRED" });
+  assert.equal(studio.ok, true);
+  const report = inspectRoot(root);
+  assert.equal(report.suites[0].cases[1].state, "RETIRED");
+  assert.equal(report.valid, true, report.errors.join("\n"));
+  assert.match(report.warnings.join("\n"), /CHECKOUT-C002 is RETIRED and skipped from scope/);
+  assert.match(report.warnings.join("\n"), /waiver for CHECKOUT-C002 no longer matches an in-scope Case/);
+  const after = statusFor("1.0");
+  assert.deepEqual(after.retired.map((item) => item.caseId), ["CHECKOUT-C002"]);
+  assert.deepEqual(after.cases.map((item) => item.caseId), ["CHECKOUT-C001"]);
+
+  write(release("1.0", { decision: "GO", decidedAt: "2026-09-02", scope: [["legacy", "IN", "legacy path"]] }));
+  assert.ok(statusFor("1.0").warnings.some((warning) => /records GO with unresolved Cases: LEGACY-C001/.test(warning)));
+});
+
+test("root gate ignores closed suites while candidate status keeps per-build results", () => {
+  const { root } = twoCaseFixture();
+  const run = { suite: "checkout", environment: "qa", data: "sample", executor: "QA", evidence: "receipt.txt", result: "PASS", build: FULL };
+  appendRun(root, { ...run, caseId: "CHECKOUT-C001", executedAt: "2026-09-01T01:00:00Z" });
+  appendRun(root, { ...run, caseId: "CHECKOUT-C002", executedAt: "2026-09-01T02:00:00Z" });
+  const gate = () => JSON.parse(cli(["status", "--root", root, "--json"]).stdout);
+  assert.equal(gate().gateIndicator, "PASS");
+  createSuite(root, "legacy", "Legacy");
+  writeFileSync(join(root, "legacy", "CASES.md"), readyCase().replaceAll("CHECKOUT", "LEGACY"));
+  assert.equal(gate().gateIndicator, "NOT_READY");
+  const suitePath = join(root, "legacy", "SUITE.md");
+  for (const closed of ["COMPLETE", "RETIRED"]) {
+    writeFileSync(suitePath, readFileSync(suitePath, "utf8").replace(/^state: .*$/m, `state: ${closed}`));
+    assert.equal(gate().gateIndicator, "PASS");
+    assert.deepEqual(gate().gateExcludedSuites, ["legacy"]);
+    assert.equal(gate().counts.cases, 3);
+    assert.equal(statePayload(root).gateIndicator, "PASS");
+    assert.equal(JSON.parse(cli(["status", "--root", root, "--json", "--build", FULL]).stdout).gateIndicator, "NOT_READY");
+  }
+});
+
+test("generic builds stay exact while short hex hashes keep prefix matching", () => {
+  const { root } = twoCaseFixture();
+  const run = { suite: "checkout", environment: "qa", data: "sample", executor: "QA", evidence: "receipt.txt", result: "PASS" };
+  appendRun(root, { ...run, caseId: "CHECKOUT-C001", build: "20261126-rc1", executedAt: "2026-09-01T01:00:00Z" });
+  appendRun(root, { ...run, caseId: "CHECKOUT-C002", build: "12345678", executedAt: "2026-09-01T02:00:00Z" });
+  const status = (build) => JSON.parse(cli(["status", "--root", root, "--json", "--build", build]).stdout);
+  const dated = status("20261126");
+  assert.deepEqual(dated.notCounted, []);
+  assert.equal(dated.warnings.some((warning) => /clean commit/.test(warning)), false);
+  assert.equal(status("20261126-rc1").cases[0].result, "PASS");
+  assert.equal(status("20261126-rc1").warnings.some((warning) => /clean commit/.test(warning)), false);
+  assert.equal(status("12345678" + "0".repeat(32)).cases[1].result, "PASS");
+  assert.equal(status("1.2.3").cases.every((item) => item.result === "NOT_RUN"), true);
+});
+
+test("Studio projects releases read-only and exposes no release write route", async () => {
+  const { root } = releaseFixture();
+  writeFileSync(join(root, "RELEASES.md"), releasesFile([release("1.0", { scope: [["checkout", "IN", "every release"]] })]));
+  const before = readFileSync(join(root, "RELEASES.md"), "utf8");
+  const payload = statePayload(root);
+  assert.equal(payload.releases.length, 1);
+  assert.equal(payload.releases[0].release, "1.0");
+  assert.deepEqual(payload.releases[0].cases.map((item) => item.result), ["PASS", "FAIL"]);
+  const studio = startStudio({ root, port: 0, open: false });
+  const { token, port } = await studio.ready;
+  try {
+    for (const path of ["/api/release", "/api/releases", "/api/waiver", "/api/decision"]) {
+      const response = await fetch(`http://127.0.0.1:${port}${path}`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ release: "1.0", decision: "GO" }),
+      });
+      assert.equal(response.status, 404, path);
+    }
+    assert.equal((await fetch(`http://127.0.0.1:${port}/api/state`)).status, 401);
+    const page = await (await fetch(`http://127.0.0.1:${port}/studio.js`)).text();
+    assert.match(page, /renderReleases/);
+  } finally {
+    studio.server.close();
+    await once(studio.server, "close");
+  }
+  assert.equal(readFileSync(join(root, "RELEASES.md"), "utf8"), before);
+});

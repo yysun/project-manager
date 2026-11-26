@@ -1,6 +1,6 @@
 // Responsibility: render Test Manager views and submit token-authenticated case and Run mutations.
 // State boundary: PASS is created only through the evidence-backed Run API, never card movement.
-// Recent change: expose copy-ready Runner Prompts in Case detail.
+// Releases are read-only: decisions and waivers are recorded only in RELEASES.md, never from Studio.
 
 import {
   barGeometry,
@@ -14,7 +14,7 @@ import {
 } from "./timeline-model.mjs";
 
 const token = new URLSearchParams(location.search).get("token");
-const state = { data: null, view: "kanban", selectedCase: null };
+const state = { data: null, view: "kanban", selectedCase: null, release: null };
 
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
@@ -289,10 +289,80 @@ function renderRuns() {
     }</tbody></table></div>`;
 }
 
+function gateTone(gate) {
+  if (gate === "PASS") return "good";
+  return ["FAIL", "BLOCKED"].includes(gate) ? "bad" : "warn";
+}
+
+function releaseRows(items, columns, empty) {
+  return `<table><thead><tr>${columns.map(([label]) => `<th>${label}</th>`).join("")}</tr></thead><tbody>${
+    items.map((item) => `<tr>${columns.map(([, cell]) => `<td>${cell(item)}</td>`).join("")}</tr>`).join("") ||
+    `<tr><td colspan="${columns.length}">${empty}</td></tr>`
+  }</tbody></table>`;
+}
+
+function renderReleases() {
+  const releases = state.data.releases ?? [];
+  const view = $("#releases-view");
+  if (!releases.length) {
+    view.innerHTML = '<div class="runs-shell release-empty"><h2>No releases recorded</h2><p>Add a <code>RELEASES.md</code> file to the test root to track a release sign-off: candidate build, scope, waivers, residual risk, and the decision. The Suite filter does not apply to this tab.</p></div>';
+    return;
+  }
+  if (!releases.some((item) => item.release === state.release)) state.release = releases[releases.length - 1].release;
+  const release = releases.find((item) => item.release === state.release);
+  const picker = releases.length > 1
+    ? `<select id="release-picker" aria-label="Select release">${releases.map((item) => `<option${item.release === release.release ? " selected" : ""}>${escapeHtml(item.release)}</option>`).join("")}</select>`
+    : "";
+  const result = (item) => `<span class="result ${escapeHtml(item.result)}">${escapeHtml(item.result)}</span>${item.afterDecision ? '<br><span class="hint">recorded after decision</span>' : ""}`;
+  const waiver = (item) => item.waiver
+    ? `${escapeHtml(item.waiver.reason)}<br><span class="hint">Impact: ${escapeHtml(item.waiver.impact)} · Expires: ${escapeHtml(item.waiver.expiry)} · ${escapeHtml(item.waiver.decisionOwner)}</span>`
+    : "—";
+  view.innerHTML = `<div class="release-shell">
+    <div class="runs-shell release-head">
+      <div><p class="eyebrow">Release</p><h2>${escapeHtml(release.release)}</h2>${picker}</div>
+      <dl>
+        <div><dt>Candidate</dt><dd>${escapeHtml(release.candidate ?? "Not set")}</dd></div>
+        <div><dt>Gate (evidence)</dt><dd><span class="gate" data-tone="${gateTone(release.gateIndicator)}">${escapeHtml(release.gateIndicator)}</span></dd></div>
+        <div><dt>Decision</dt><dd>${escapeHtml(release.decision)}</dd></div>
+        <div><dt>Decision owner</dt><dd>${escapeHtml(release.decisionOwner)}</dd></div>
+        <div><dt>Decided at</dt><dd>${escapeHtml(release.decidedAt ?? "—")}</dd></div>
+        <div><dt>Unresolved</dt><dd>${escapeHtml(release.unresolved.join(", ") || "None")}</dd></div>
+      </dl>
+      <p class="hint">The gate is calculated evidence. Only the recorded decision approves this release; record decisions and waivers in RELEASES.md.</p>
+    </div>
+    <div class="runs-shell"><h3>In scope</h3>${releaseRows(release.cases, [
+      ["Case", (item) => `${escapeHtml(item.caseId)}<br><span class="hint">${escapeHtml(item.suite)} · ${escapeHtml(item.priority)}</span>`],
+      ["Result on candidate", result],
+      ["Run", (item) => escapeHtml(item.runId ?? "—")],
+      ["Reason", (item) => escapeHtml(item.reason)],
+      ["Waiver", waiver],
+    ], "No Cases in scope")}</div>
+    <div class="runs-shell"><h3>Out of scope</h3>${releaseRows(release.excluded, [
+      ["Case", (item) => `${escapeHtml(item.caseId)}<br><span class="hint">${escapeHtml(item.suite)}</span>`],
+      ["Reason", (item) => escapeHtml(item.reason)],
+    ], "No Cases excluded")}</div>
+    ${release.unassigned.length ? `<div class="runs-shell"><h3>Unassigned</h3><p class="release-note">${release.unassigned.map((item) => escapeHtml(item.caseId)).join(", ")}</p></div>` : ""}
+    ${release.retired.length ? `<div class="runs-shell"><h3>Retired (skipped)</h3><p class="release-note">${release.retired.map((item) => escapeHtml(item.caseId)).join(", ")}</p></div>` : ""}
+    ${release.notCounted.length ? `<div class="runs-shell"><h3>Not counted (modified build)</h3>${releaseRows(release.notCounted, [
+      ["Run", (item) => escapeHtml(item.runId)],
+      ["Case", (item) => escapeHtml(item.caseId)],
+      ["Result", (item) => `<span class="result ${escapeHtml(item.result)}">${escapeHtml(item.result)}</span>`],
+      ["Build", (item) => escapeHtml(item.build)],
+    ], "")}</div>` : ""}
+    <div class="runs-shell"><h3>Residual risk</h3><p class="release-note">${escapeHtml(release.residualRisk || "None recorded").replaceAll("\n", "<br>")}</p></div>
+    ${release.warnings.length ? `<div class="runs-shell"><h3>Warnings</h3><p class="release-note">${release.warnings.map(escapeHtml).join("<br>")}</p></div>` : ""}
+  </div>`;
+  $("#release-picker")?.addEventListener("input", (event) => {
+    state.release = event.target.value;
+    renderReleases();
+  });
+}
+
 function renderViews() {
   renderKanban();
   renderTimeline();
   renderRuns();
+  renderReleases();
 }
 
 function populateFilters() {

@@ -54,13 +54,16 @@ Every part of that view is validated against Cases and Runs, not maintained by h
 
 ### Needs a stored-format decision (see Blocking Questions)
 
-- [ ] A release has a validated record holding the candidate build, scope (Case IDs with reasons),
+- [ ] A release has a validated record in an optional root `RELEASES.md` holding the candidate build, scope (Case IDs with reasons),
   waivers (Case, reason, impact, expiry, decision owner), residual risk, and decision. The
   helper computes the candidate gate from that scope without repeated `--case` flags.
 - [ ] A Case can be assigned to a release, or left unassigned, without moving suites or changing its
-  ID. Reassigning it keeps its runs.
+  ID. Assigning means listing it, or its suite, in that release's scope. Reassigning it keeps its
+  runs.
 - [ ] The root summary no longer reports a permanent `NOT_READY` caused only by suites that a
-  release scope excludes or that are `COMPLETE`/`RETIRED`.
+  release scope excludes or that are `COMPLETE`/`RETIRED`. The root gate ignores `COMPLETE` and
+  `RETIRED` suites, and `STATUS.md` adds one gate line per release computed from that release's
+  scope and candidate.
 - [ ] Studio shows the release view: candidate, scope, per-Case result on the candidate, waivers, and
   decision. Studio can't record a decision or a waiver on its own.
 
@@ -75,6 +78,13 @@ Every part of that view is validated against Cases and Runs, not maintained by h
 - Test Manager core stays product-neutral: no release workflow, CI provider, or tag convention of a
   specific project.
 - Studio stays loopback-only and token-protected.
+- Test Manager stays generic for every kind of project. Products may be services, libraries, apps,
+  documents, data pipelines, or hardware, and may or may not use version control.
+  - A release is any named delivery decision: a version, deployment, milestone, or sprint.
+  - A build is any identifier: a version, image digest, build number, or commit. Commit-prefix
+    matching applies only to recognisable hex commits; every other identifier matches exactly.
+  - Release names, scope reasons, waivers, and residual risk are free text. Neither the record nor
+    the docs assume a VCS, CI system, package manager, or artifact type.
 
 ## Non-Goals
 
@@ -82,7 +92,16 @@ Every part of that view is validated against Cases and Runs, not maintained by h
 - Importing results from external test reporters (JUnit and similar) beyond the exit-code variant above.
 - Changing Case fields, result values, or the meaning of `DRAFT / READY / RETIRED`.
 
-## Blocking Questions
+## Resolved Questions
+
+Resolved by the user on 2026-11-26:
+
+1. The stored format is decided now, not after a shiqu sign-off.
+2. The release record lives in an optional root `RELEASES.md`, with one section per release.
+3. Both: the root gate ignores `COMPLETE` and `RETIRED` suites, and `STATUS.md` adds per-release
+   gate lines.
+
+## Original Blocking Questions
 
 1. **When should the stored format be decided?** The shiqu workaround (free-text record in a release
    suite, a `Target Release` label in a `changes` suite) is the reversible version of this feature. It

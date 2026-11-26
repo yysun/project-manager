@@ -9,10 +9,14 @@ They are outside this story and stay unstaged; story commits stage only story hu
 
 ## Scope of this run
 
-Build the four "Without stored-format changes" criteria. The four "Needs a stored-format decision"
-criteria stay blocked on REQ Blocking Question 1. That decision is the user's (persisted format,
-existing data), and the REQ recommends making it only after one real shiqu sign-off with the
-workaround. Nothing in this plan adds a file, field, or directory to the stored format.
+- **Phase 1 (done):** the four "Without stored-format changes" criteria. Milestones: `401694a`,
+  `8057fce`, `4bd2f23`.
+- **Phase 2:** the four stored-format criteria. On 2026-11-26 the user decided to settle the format
+  now: an optional root `RELEASES.md`; the root gate ignores `COMPLETE`/`RETIRED` suites; and
+  `STATUS.md` gets per-release gate lines. Mid-run the user also asked that Test Manager stay
+  generic for all project types, and that is now a REQ constraint. Phase 2 adds one optional root
+  file and changes no existing file's shape. This is a one-way change, approved by the user's
+  decision.
 
 ## Decisions
 
@@ -115,8 +119,143 @@ workaround. Nothing in this plan adds a file, field, or directory to the stored 
 - CR passed (independent reviewer, 2 rounds). VR is incomplete: the four in-scope criteria are
   complete, and the four stored-format criteria are blocked on REQ Blocking Question 1. DD and GC
   wait for that decision.
+- Phase 2 verification:
+  - Test Manager suites pass (28/28).
+  - The shiqu probe is identical, including the unscoped root gate (`NOT_READY`, no excluded
+    suites, no releases).
+  - The base-commit helper reads a root with `RELEASES.md` as VALID with an "unrecognized root
+    file" warning.
+  - E2E S5–S8 pass. S8 was checked in the in-app browser: no controls in the Releases tab, and
+    `POST /api/release` returns 404.
 - Installed unit: `~/.agents/skills/test-manager` is a standalone symlink to the source. No
   `project-manager@personal` Codex plugin is installed, so there's nothing to refresh.
+
+## Phase 2 decisions
+
+- **Generic build identity.** Prefix counting still needs a full 40-hex request, and run Builds of
+  7–40 hex still prefix-match it. A *request* that isn't a full hash is read as a commit only when
+  its hex token contains a letter `a–f`. Date, version, and build-number requests such as
+  `20261126`, `20261126-rc1`, or `1.2.3` therefore match exactly and list no "not counted" runs.
+  They don't trigger the modified-build warning either. Image digests (`sha256:…`) and versions
+  aren't hex tokens, so they always match exactly.
+- **`RELEASES.md` (optional, authoritative, human/agent authored).** Format:
+
+  ```markdown
+  ---
+  schema: test-manager/releases/v1
+  ---
+
+  # Releases
+
+  ## <release name>
+
+  - Candidate: <build identifier | UNDEFINED>
+  - Decision owner: <name | UNASSIGNED>
+  - Decision: UNDECIDED | GO | NO_GO
+  - Decided at: <YYYY-MM-DD | RFC 3339 UTC | —>
+
+  ### Scope
+
+  | Target | Scope | Reason |
+  | ------ | ----- | ------ |
+  | <suite-slug or Case ID> | IN / OUT | <why> |
+
+  ### Waivers
+
+  | Case ID | Reason | Impact | Expiry | Decision owner |
+  | ------- | ------ | ------ | ------ | -------------- |
+
+  ### Residual risk
+
+  - <free text>
+  ```
+
+  - **Validation (errors make the root invalid; a root without the file is unaffected):**
+    - The file is a regular non-symlink file with the schema above.
+    - Release names are non-empty, unique, and contain no `|`.
+    - All four labels are present, and Decision is one of the three values.
+    - GO or NO_GO needs a meaningful Candidate and Decision owner, plus a date in Decided at.
+    - Each scope Target is an existing suite slug or Case ID, appears once, uses IN or OUT, and has a
+      meaningful Reason.
+    - Each waiver names an existing Case, with all fields meaningful and at most one waiver per Case.
+    - Lifecycle changes after writing stay **warnings**, so a decided record never has to be
+      rewritten. That covers a RETIRED Case listed IN, which is skipped and listed as retired, and a
+      waiver on a Case that is no longer in effective scope.
+    - Extra `- Label:` lines and unknown `###` sections are kept and ignored, so projects can add
+      tags, artifact digests, links, or pending-decision lists. Labels, `IN`/`OUT`, and decision
+      values are English tokens; every value is free text in any language.
+  - **Effective scope:** a Case row overrides its suite's row; RETIRED Cases in an included suite
+    are skipped. A Case with no row is unassigned. Assigning or reassigning a Case means editing
+    rows, so Case IDs and runs never move.
+  - **Release status (derived, read-only):** for in-scope Cases, `candidateStatus(report,
+    candidate, inScopeIds)`. With no candidate or an empty scope, every in-scope Case is NOT_RUN
+    and the gate is UNKNOWN. Each entry carries its scope reason and any waiver. A waiver never
+    changes a result or the gate. `unresolved` lists in-scope Cases that aren't PASS and have no
+    waiver. Out-of-scope Cases are listed with their reasons. `unassigned` lists non-retired Cases
+    without a row, and `retired` lists in-scope rows skipped because the Case was retired.
+    `notCounted` is passed through.
+  - **Decision checks (warnings, derived):**
+    - A GO with `unresolved` Cases gives a warning.
+    - For a GO or NO_GO, any counted candidate run executed after Decided at is flagged as
+      `afterDecision` on its Case, with a warning. Times compare as RFC 3339; a date-only value
+      compares by date.
+- **CLI:** `status --release <name> [--json] [--root]` is read-only and is rejected together with
+  `--build`, `--case`, or `--write`. An unknown release is an error.
+- **Root gate:** `rootGateIndicator(report)` evaluates only suites that aren't COMPLETE or RETIRED,
+  with their own counts. JSON output adds `gateExcludedSuites` (the slugs left out) next to the
+  root-wide counts, so the different sets are explicit. `RELEASES.md` joins `ROOT_OPTIONAL_FILES`. It replaces `gateIndicator(report)` in `STATUS.md`, plain `status`, the
+  JSON output, and the Studio aggregate. `candidateStatus` still uses `gateIndicator` on its own
+  scope, so `status --build` per-build results don't change.
+- **Older helpers:** an older helper reads a root with `RELEASES.md` as VALID, with an
+  "unrecognized root file" warning. Its `status --write` rewrites `STATUS.md` without release lines
+  and with the old root gate. That's acceptable, because `STATUS.md` is derived. The docs say so,
+  and the base-commit helper is checked once.
+- **`STATUS.md`:** after the gate line, one line per release: `- Release <name>: <gate> on
+  <candidate> · decision <DECISION>`. The footer says the root gate excludes COMPLETE and RETIRED
+  suites.
+- **Studio:** a read-only **Releases** tab driven by `statePayload().releases`. It shows the
+  candidate, decision, owner, decided-at, gate, the in-scope table (Case, suite, result, run,
+  reason, waiver), the out-of-scope table, not-counted runs, the unresolved list, and residual risk.
+  Without `RELEASES.md` it shows an empty state that names the file. No API route writes
+  `RELEASES.md`, so decisions and waivers are recorded only by editing the authoritative file. The
+  Suite filter doesn't apply to this tab.
+- **Not added:** no `create-release` command and no `init` template. The documented format is
+  enough, so the file stays optional and appears only for projects that use it.
+
+## Phase 2 tasks
+
+- [x] `skills/test-manager/scripts/test-manager.mjs`: the generic request rule (the letter
+  rule applies only to requests that aren't a full 40-hex hash; run Builds of 7–40 hex keep
+  prefix-matching a full-hash request), `RELEASES.md` parsing and validation in `inspectRoot`, `releaseStatus`,
+  `rootGateIndicator`, per-release `STATUS.md` lines, and `status --release`; update usage.
+- [x] `skills/test-manager/scripts/test-manager-studio.mjs`: add `releases` to `statePayload`, use
+  the root gate.
+- [x] `skills/test-manager/ui/studio.html`, `studio.js`, `studio.css`: the read-only Releases tab.
+- [x] Tests (`skills/test-manager/tests/test-manager.test.mjs`):
+  - Release validation errors. Retiring a Case listed IN or waived by a decided release keeps the
+    root valid, with a warning.
+  - GO with unresolved Cases warns, and a run after Decided at is flagged.
+  - The unassigned list.
+  - Effective scope, including the override, retired skipping, and unassigned Cases.
+  - Waivers that stay visible without changing a result.
+  - Unresolved Cases, no candidate, and empty scope.
+  - `status --release` text and JSON, plus refused flag combinations.
+  - `STATUS.md` release lines.
+  - The root gate ignoring COMPLETE/RETIRED suites.
+  - Date-style builds staying exact-only, and an all-digit short-hash run still counting toward a
+    full-hash request.
+  - Studio state including releases, and no write route.
+- [x] Demo fixture `tests/test-manager/create-browser-fixture.mjs`: add a `RELEASES.md` so the tab
+  has data, keeping `demo-fixture.test.mjs` green.
+- [x] Living docs: `SKILL.md`, `references/conventions.md`, `references/execution-and-reporting.md`.
+  Cover the generic wording, `RELEASES.md` authority and format, the release decision flow, the
+  root gate rule, and the Studio Releases tab.
+- [x] Compatibility probe on shiqu: same acceptance rule as phase 1, with the unscoped root gate
+  also identical (shiqu has no COMPLETE/RETIRED suites).
+- [x] E2E: run the phase 2 scenarios in `.docs/tests/test-release-signoff.md`, including the Studio
+  Releases tab in the in-app browser.
+- [x] Older-helper check: the base-commit helper validates a root that has `RELEASES.md`.
+- [x] Installed unit: recheck the standalone symlink and the Codex plugin cache.
 
 ## Validation
 
@@ -132,5 +271,9 @@ workaround. Nothing in this plan adds a file, field, or directory to the stored 
 - Command output in evidence may contain secrets, and `.tests` is usually committed. Only a 40-line
   tail and a relative working directory are kept. `record` usage and `SKILL.md` state that the tail
   is written under `.tests`.
-- No one-way change: no stored format, schema, or existing row changes. `record` only appends rows
-  that pass the existing validator.
+- Phase 1 makes no one-way change. Phase 2 adds `RELEASES.md` (`test-manager/releases/v1`), a
+  one-way format change the user approved on 2026-11-26. It's optional, existing roots are
+  unaffected, and older helpers only warn.
+- Most likely phase 2 failure: a real sign-off needs a field the record can't express. The early
+  signal is free text piling up in ignored sections. Extra labels and sections are kept, so this
+  costs no data.

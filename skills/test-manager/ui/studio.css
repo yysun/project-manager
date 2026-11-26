@@ -861,3 +861,45 @@ label select {
   color: var(--red);
   background: var(--red-soft);
 }
+
+.release-shell {
+  display: grid;
+  gap: 16px;
+}
+.release-shell h3 {
+  margin: 0;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--line);
+  font-size: 15px;
+}
+.release-head {
+  padding: 18px;
+  display: grid;
+  gap: 12px;
+}
+.release-head h2 {
+  margin: 0 0 8px;
+}
+.release-head dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 12px;
+  margin: 0;
+}
+.release-head dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+.release-head dd {
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+}
+.release-note,
+.release-empty {
+  margin: 0;
+  padding: 14px 18px;
+}
+.release-empty h2 {
+  margin: 0 0 8px;
+  font-size: 18px;
+}

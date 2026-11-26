@@ -14,10 +14,11 @@ import {
   atomicWrite,
   buildRunnerPrompt,
   currentRuns,
-  gateIndicator,
   inspectRoot,
   loadRunnerPromptTemplate,
   registryMarkdown,
+  releaseStatus,
+  rootGateIndicator,
   safeCell,
   statusMarkdown,
 } from "./test-manager.mjs";
@@ -244,9 +245,14 @@ function statePayload(root) {
     root,
     generatedAt: new Date().toISOString(),
     counts: report.counts,
-    gateIndicator: gateIndicator(report),
+    gateIndicator: rootGateIndicator(report),
+    gateExcludedSuites: report.suites
+      .filter((suite) => ["COMPLETE", "RETIRED"].includes(suite.meta.state))
+      .map((suite) => suite.slug),
     warnings: report.warnings,
     suites,
+    // Read-only projection of RELEASES.md; Studio has no route that records decisions or waivers.
+    releases: report.releases.map((release) => releaseStatus(report, release.name)),
   };
 }
 

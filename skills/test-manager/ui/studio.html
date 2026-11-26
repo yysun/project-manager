@@ -1,7 +1,7 @@
 <!doctype html>
 <!-- Responsibility: provide the local Test Manager Studio shell without third-party runtime assets.
      Security: scripts and styles are same-origin resources served by the token-aware loopback server.
-     Recent change: show all Suites by default and filter them from the view toolbar. -->
+     The Releases view is a read-only projection of RELEASES.md; it has no decision or waiver controls. -->
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
@@ -30,6 +30,7 @@
         <button class="tab active" data-view="kanban">Kanban</button>
         <button class="tab" data-view="timeline">Timeline</button>
         <button class="tab" data-view="runs">Runs</button>
+        <button class="tab" data-view="releases">Releases</button>
       </nav>
       <div class="filters">
         <select id="suite-filter" aria-label="Filter by test suite">
@@ -58,6 +59,7 @@
       ></section>
       <section id="timeline-view" class="view" aria-label="Timeline"></section>
       <section id="runs-view" class="view" aria-label="Runs"></section>
+      <section id="releases-view" class="view" aria-label="Releases"></section>
     </main>
 
     <dialog id="case-dialog">

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Responsibility: manage folder-native test roots, suites, validation, derived status, and Run recording.
+// Responsibility: manage folder-native test roots, suites, validation, derived status, Run recording,
+// and release sign-off views derived from the optional RELEASES.md decision record.
 // Invariants: preserve authoritative state, append-only runs, atomic writes, and safe local helpers.
 // Run rows from Studio and the CLI share one validated append path; candidate status is read-only.
 
@@ -39,7 +40,14 @@ const assetsDir = join(skillDir, "assets");
 
 const ROOT_FILES = ["TESTING.md", "SUITES.md", "STATUS.md"];
 const ROOT_HELPER_FILES = new Set(["studio.sh", "studio.cmd"]);
-const ROOT_OPTIONAL_FILES = new Set(["RUNNER_PROMPT.md"]);
+const ROOT_OPTIONAL_FILES = new Set(["RUNNER_PROMPT.md", "RELEASES.md"]);
+const RELEASES_FILE = "RELEASES.md";
+const RELEASE_DECISIONS = new Set(["UNDECIDED", "GO", "NO_GO"]);
+const RELEASE_LABELS = ["Candidate", "Decision owner", "Decision", "Decided at"];
+const SCOPE_HEADER = ["Target", "Scope", "Reason"];
+const WAIVER_HEADER = ["Case ID", "Reason", "Impact", "Expiry", "Decision owner"];
+const CLOSED_SUITE_STATES = new Set(["COMPLETE", "RETIRED"]);
+const RFC3339_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
 const SUITE_FILES = ["SUITE.md", "CASES.md", "RUNS.md"];
 const SUITE_SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const CASE_ID = /^[A-Z0-9]+(?:-[A-Z0-9]+)*-C\d{3}$/;
@@ -217,6 +225,12 @@ function parseArgs(argv) {
         if (options.build) fail("--build accepts one value");
         options.build = value;
       }
+    } else if (arg === "--release") {
+      if (command !== "status") fail("--release is only supported by status");
+      const value = args.shift();
+      if (!value?.trim() || value.startsWith("--")) fail("--release requires a value");
+      if (options.release !== undefined) fail("--release accepts one value");
+      options.release = value;
     } else if (Object.hasOwn(RECORD_FIELDS, arg)) {
       if (command !== "record") fail(arg + " is only supported by record");
       const value = args.shift();
@@ -252,6 +266,7 @@ function usage() {
     "  test-manager.mjs validate [--root <tests-root>] [--json]",
     "  test-manager.mjs status [--root <tests-root>] [--json] [--write]",
     "  test-manager.mjs status --build <build> [--case <case-id> ...] [--root <tests-root>] [--json]",
+    "  test-manager.mjs status --release <name> [--root <tests-root>] [--json]",
     "  test-manager.mjs prompt <case-id> [--root <tests-root>] [--json]",
     "  test-manager.mjs record <case-id> --result <result> --environment <env> --build <build> --data <data>",
     "                  --executor <who> [--evidence <suite-relative paths>] [--issue <reason>] [--executed-at <utc>] [--root <tests-root>]",
@@ -731,8 +746,9 @@ function inspectRoot(root) {
     errors.push(error.message);
   }
 
+  const releases = parseReleases(root, suites, allCases, errors, warnings);
   const counts = calculateCounts(suites);
-  return { valid: errors.length === 0, root, errors, warnings, suites, counts };
+  return { valid: errors.length === 0, root, errors, warnings, suites, counts, releases };
 }
 
 function emptyCounts() {
@@ -820,12 +836,19 @@ function commitBuild(value) {
   return match ? { hash: match[1].toLowerCase(), modified: match[2].trim() !== "" } : null;
 }
 
+// A request is read as a commit only when it is a full 40-hex hash or its hex token has a letter, so
+// date, version, and build-number identifiers in any project keep exact matching.
+function requestedCommit(value) {
+  const commit = commitBuild(value);
+  return commit && (commit.hash.length === 40 || /[a-f]/.test(commit.hash)) ? commit : null;
+}
+
 // Exact strings always match. A clean commit Build also matches when it is a prefix of a full 40-hex
 // requested commit, so numeric build IDs never prefix-match and one request never mixes two commits.
-// Suffixed runs on the requested commit are reported for any hex request but never counted.
+// Suffixed runs on the requested commit are reported but never counted.
 function buildMatch(requested, runBuild) {
   if (runBuild === requested) return "match";
-  const want = commitBuild(requested);
+  const want = requestedCommit(requested);
   const have = commitBuild(runBuild);
   if (!want || want.modified || !have || !want.hash.startsWith(have.hash)) return "other";
   if (have.modified) return "modified";
@@ -839,7 +862,7 @@ function candidateStatus(report, build, caseIds) {
   const cases = [];
   const notCounted = [];
   const warnings = [...report.warnings];
-  if (commitBuild(build)?.modified) {
+  if (requestedCommit(build)?.modified) {
     warnings.push(`requested build ${build} carries a modification suffix and does not identify a clean commit`);
   }
   for (const suite of report.suites) {
@@ -873,6 +896,223 @@ function candidateStatus(report, build, caseIds) {
   if (pending.size) fail("Unknown or retired Case ID: " + [...pending].join(", "));
   const counts = calculateCounts(suites);
   return { build, cases, notCounted, counts, gateIndicator: gateIndicator({ suites, counts }), warnings };
+}
+
+// The root gate leaves out closed suites so finished or retired work cannot hold it at NOT_READY forever.
+function openSuites(report) {
+  return report.suites.filter((suite) => !CLOSED_SUITE_STATES.has(suite.meta.state));
+}
+
+function rootGateIndicator(report) {
+  const suites = openSuites(report);
+  return gateIndicator({ suites, counts: calculateCounts(suites) });
+}
+
+function markdownTable(body, header, label, errors) {
+  const lines = body.split("\n").map((line) => line.trim()).filter((line) => line.startsWith("|"));
+  if (!lines.length) return [];
+  const cells = (line) => line.replace(/^\|/, "").replace(/\|$/, "").split("|").map((cell) => cell.trim());
+  if (cells(lines[0]).join("|") !== header.join("|")) {
+    errors.push(`${label} table must use columns: ${header.join(" | ")}`);
+    return [];
+  }
+  return lines.slice(1)
+    .map(cells)
+    .filter((row) => !row.every((cell) => /^:?-+:?$/.test(cell)))
+    .filter((row) => {
+      if (row.length === header.length) return true;
+      errors.push(`${label} row must have ${header.length} columns`);
+      return false;
+    });
+}
+
+function isDecisionTime(value) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(value) || RFC3339_UTC.test(value);
+}
+
+// RELEASES.md stores decision facts only; results, gates, and unresolved lists are always derived.
+// Mistakes made while writing are errors; later lifecycle changes (retirement) are warnings so a
+// decided record never needs rewriting.
+function parseReleases(root, suites, allCases, errors, warnings) {
+  const path = join(root, RELEASES_FILE);
+  if (!existsSync(path)) return [];
+  if (!assertRegular(path, RELEASES_FILE, errors)) return [];
+  const content = readFileSync(path, "utf8");
+  const meta = parseFrontmatter(content);
+  if (!meta || meta.schema !== "test-manager/releases/v1") {
+    errors.push(`${RELEASES_FILE} must use schema test-manager/releases/v1`);
+    return [];
+  }
+  const body = withoutFencedCode(content);
+  const headings = [...body.matchAll(/^## (.*)$/gm)];
+  const slugs = new Set(suites.map((suite) => suite.slug));
+  const releases = [];
+  const names = new Set();
+  headings.forEach((heading, index) => {
+    const name = heading[1].trim();
+    const block = body.slice(heading.index, headings[index + 1]?.index ?? body.length);
+    const label = `${RELEASES_FILE} ${name || "(unnamed)"}`;
+    if (!name || name.includes("|")) errors.push(`${label}: release name must be non-empty without pipes`);
+    if (names.has(name)) errors.push(`${label}: duplicate release`);
+    names.add(name);
+
+    const head = block.split(/^### /m)[0];
+    const labels = {};
+    for (const match of head.matchAll(/^- ([A-Za-z][A-Za-z /]*?):\s*(.*)$/gm)) labels[match[1].trim()] = match[2].trim();
+    for (const required of RELEASE_LABELS) {
+      if (labels[required] === undefined || labels[required] === "") errors.push(`${label}: missing label ${required}`);
+    }
+    const decision = labels.Decision;
+    if (decision !== undefined && decision !== "" && !RELEASE_DECISIONS.has(decision)) {
+      errors.push(`${label}: Decision must be UNDECIDED, GO, or NO_GO`);
+    }
+    const decidedAt = labels["Decided at"];
+    if (decidedAt && decidedAt !== "—" && !isDecisionTime(decidedAt)) {
+      errors.push(`${label}: Decided at must be YYYY-MM-DD, RFC 3339 UTC, or —`);
+    }
+    const candidate = meaningful(labels.Candidate) ? labels.Candidate : null;
+    const owner = labels["Decision owner"];
+    if (decision === "GO" || decision === "NO_GO") {
+      if (!candidate) errors.push(`${label}: ${decision} needs a Candidate`);
+      if (!meaningful(owner) || owner === "UNASSIGNED") errors.push(`${label}: ${decision} needs a Decision owner`);
+      if (!isDecisionTime(decidedAt ?? "")) errors.push(`${label}: ${decision} needs a Decided at date`);
+    }
+
+    const scope = [];
+    const targets = new Set();
+    for (const [target, value, reason] of markdownTable(sectionBody(block, "Scope"), SCOPE_HEADER, `${label} Scope`, errors)) {
+      if (!slugs.has(target) && !allCases.has(target)) errors.push(`${label}: unknown scope target ${target}`);
+      if (targets.has(target)) errors.push(`${label}: duplicate scope target ${target}`);
+      if (value !== "IN" && value !== "OUT") errors.push(`${label}: scope for ${target} must be IN or OUT`);
+      if (!meaningful(reason)) errors.push(`${label}: scope for ${target} needs a Reason`);
+      targets.add(target);
+      scope.push({ target, scope: value, reason });
+    }
+    const waivers = [];
+    const waived = new Set();
+    for (const [caseId, reason, impact, expiry, waiverOwner] of markdownTable(sectionBody(block, "Waivers"), WAIVER_HEADER, `${label} Waivers`, errors)) {
+      if (!allCases.has(caseId)) errors.push(`${label}: waiver names unknown Case ${caseId}`);
+      if (waived.has(caseId)) errors.push(`${label}: duplicate waiver for ${caseId}`);
+      for (const [field, value] of [["Reason", reason], ["Impact", impact], ["Expiry", expiry], ["Decision owner", waiverOwner]]) {
+        if (!meaningful(value)) errors.push(`${label}: waiver for ${caseId} needs ${field}`);
+      }
+      waived.add(caseId);
+      waivers.push({ caseId, reason, impact, expiry, decisionOwner: waiverOwner });
+    }
+    releases.push({
+      name,
+      candidate,
+      decisionOwner: owner ?? null,
+      decision: decision ?? null,
+      decidedAt: decidedAt && decidedAt !== "—" ? decidedAt : null,
+      scope,
+      waivers,
+      residualRisk: sectionBody(block, "Residual risk"),
+    });
+  });
+
+  for (const release of releases) {
+    const effective = releaseScope({ suites }, release);
+    for (const item of effective.retired) {
+      warnings.push(`${RELEASES_FILE} ${release.name}: ${item.caseId} is RETIRED and skipped from scope`);
+    }
+    const included = new Set(effective.included.map((item) => item.caseId));
+    for (const waiver of release.waivers) {
+      if (allCases.has(waiver.caseId) && !included.has(waiver.caseId)) {
+        warnings.push(`${RELEASES_FILE} ${release.name}: waiver for ${waiver.caseId} no longer matches an in-scope Case`);
+      }
+    }
+  }
+  return releases;
+}
+
+// A Case row overrides its suite row. Cases without a row are unassigned; retired Cases never count.
+function releaseScope(report, release) {
+  const rows = new Map(release.scope.map((row) => [row.target, row]));
+  const included = [];
+  const excluded = [];
+  const unassigned = [];
+  const retired = [];
+  for (const suite of report.suites) {
+    for (const testCase of suite.cases) {
+      const caseRow = rows.get(testCase.id);
+      const row = caseRow ?? rows.get(suite.slug);
+      if (testCase.state === "RETIRED") {
+        if (caseRow?.scope === "IN") retired.push({ caseId: testCase.id, suite: suite.slug, reason: caseRow.reason });
+        continue;
+      }
+      const entry = { caseId: testCase.id, suite: suite.slug, state: testCase.state, priority: testCase.priority, reason: row?.reason ?? null, source: caseRow ? "case" : "suite" };
+      if (!row) unassigned.push({ caseId: testCase.id, suite: suite.slug });
+      else if (row.scope === "IN") included.push(entry);
+      else excluded.push(entry);
+    }
+  }
+  return { included, excluded, unassigned, retired };
+}
+
+function afterDecision(run, decidedAt) {
+  if (!run || !decidedAt) return false;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(decidedAt)) return run.executedAt.slice(0, 10) > decidedAt;
+  return Date.parse(run.executedAt) > Date.parse(decidedAt);
+}
+
+// Derive one release's sign-off view. Waivers sit beside results and never change them or the gate.
+function releaseStatus(report, name) {
+  const release = (report.releases ?? []).find((item) => item.name === name);
+  if (!release) fail(`Unknown release: ${name}`);
+  const scope = releaseScope(report, release);
+  const ids = scope.included.map((item) => item.caseId);
+  const snapshot = release.candidate && ids.length
+    ? candidateStatus(report, release.candidate, ids)
+    : {
+        cases: scope.included.map((item) => ({ caseId: item.caseId, state: item.state, result: "NOT_RUN", runId: null, historical: null })),
+        notCounted: [],
+        gateIndicator: "UNKNOWN",
+        warnings: [...report.warnings],
+      };
+  const runs = new Map(report.suites.flatMap((suite) => suite.runs).map((run) => [run.runId, run]));
+  const entries = new Map(scope.included.map((item) => [item.caseId, item]));
+  const waivers = new Map(release.waivers.map((waiver) => [waiver.caseId, waiver]));
+  const decided = release.decision === "GO" || release.decision === "NO_GO";
+  const cases = snapshot.cases.map((item) => {
+    const run = item.runId ? runs.get(item.runId) : null;
+    return {
+      ...item,
+      suite: entries.get(item.caseId).suite,
+      priority: entries.get(item.caseId).priority,
+      reason: entries.get(item.caseId).reason,
+      executedAt: run?.executedAt ?? null,
+      waiver: waivers.get(item.caseId) ?? null,
+      afterDecision: decided && afterDecision(run, release.decidedAt),
+    };
+  });
+  const unresolved = cases.filter((item) => item.result !== "PASS" && !item.waiver).map((item) => item.caseId);
+  const warnings = [...snapshot.warnings];
+  if (release.decision === "GO" && unresolved.length) {
+    warnings.push(`release ${release.name} records GO with unresolved Cases: ${unresolved.join(", ")}`);
+  }
+  const late = cases.filter((item) => item.afterDecision).map((item) => item.runId);
+  if (late.length) warnings.push(`release ${release.name} has runs recorded after the decision: ${late.join(", ")}`);
+  return {
+    release: release.name,
+    candidate: release.candidate,
+    decision: release.decision,
+    decisionOwner: release.decisionOwner,
+    decidedAt: release.decidedAt,
+    gateIndicator: snapshot.gateIndicator,
+    cases,
+    excluded: scope.excluded,
+    unassigned: scope.unassigned,
+    retired: scope.retired,
+    notCounted: snapshot.notCounted,
+    unresolved,
+    residualRisk: release.residualRisk,
+    warnings,
+  };
+}
+
+function releaseLine(status) {
+  return `Release ${status.release}: ${status.gateIndicator} on ${status.candidate ?? "no candidate"} · decision ${status.decision}`;
 }
 
 function safeCell(value, name, { optional = false } = {}) {
@@ -994,9 +1234,10 @@ function statusMarkdown(report) {
     `- Suites: ${c.suites}`,
     `- Cases: ${c.cases} total / ${c.ready} ready / ${c.draft} draft / ${c.retired} retired`,
     `- Current results: ${c.pass} pass / ${c.fail} fail / ${c.blocked} blocked / ${c.skipped} skipped / ${c.invalid} invalid / ${c.notRun} not run`,
-    `- Quality gate indicator: ${gateIndicator(report)}`,
+    `- Quality gate indicator: ${rootGateIndicator(report)}`,
+    ...(report.releases ?? []).map((release) => `- ${releaseLine(releaseStatus(report, release.name))}`),
     "",
-    "The gate indicator is calculated evidence, not release approval. Review TESTING.md exit criteria and residual risk before deciding.",
+    "The gate indicator is calculated evidence, not release approval. It excludes COMPLETE and RETIRED suites; counts above include every suite. Release lines are derived from RELEASES.md scope and candidate; only the recorded decision approves a release. Review TESTING.md exit criteria and residual risk before deciding.",
     "",
     "<!-- TEST-MANAGER:STATUS:END -->",
     "",
@@ -1010,7 +1251,16 @@ function serializable(report) {
     errors: report.errors,
     warnings: report.warnings,
     counts: report.counts,
-    gateIndicator: report.valid ? gateIndicator(report) : "INVALID_STATE",
+    gateIndicator: report.valid ? rootGateIndicator(report) : "INVALID_STATE",
+    gateExcludedSuites: report.suites
+      .filter((suite) => CLOSED_SUITE_STATES.has(suite.meta.state))
+      .map((suite) => suite.slug),
+    releases: report.valid
+      ? (report.releases ?? []).map((release) => {
+          const status = releaseStatus(report, release.name);
+          return { name: status.release, candidate: status.candidate, decision: status.decision, gateIndicator: status.gateIndicator };
+        })
+      : [],
     suites: report.suites.map((suite) => ({
       slug: suite.slug,
       title: suite.meta.title,
@@ -1176,7 +1426,37 @@ function printStatus(report, asJson) {
   console.log(
     `Current: ${c.pass} pass; ${c.fail} fail; ${c.blocked} blocked; ${c.skipped} skipped; ${c.invalid} invalid; ${c.notRun} not run`,
   );
-  console.log(`Quality gate indicator: ${gateIndicator(report)}`);
+  console.log(`Quality gate indicator: ${rootGateIndicator(report)}`);
+  for (const release of report.releases ?? []) console.log(releaseLine(releaseStatus(report, release.name)));
+}
+
+function printRelease(status) {
+  console.log(releaseLine(status));
+  console.log(`Decision owner: ${status.decisionOwner}; decided at: ${status.decidedAt ?? "—"}`);
+  console.log("In scope:");
+  for (const item of status.cases) {
+    const waiver = item.waiver
+      ? ` [waived: ${item.waiver.reason}; impact: ${item.waiver.impact}; expires: ${item.waiver.expiry}; owner: ${item.waiver.decisionOwner}]`
+      : "";
+    const late = item.afterDecision ? " [recorded after decision]" : "";
+    console.log(`  ${item.caseId}: ${item.result}${item.runId ? " " + item.runId : ""} — ${item.reason}${waiver}${late}`);
+  }
+  if (!status.cases.length) console.log("  (none)");
+  if (status.excluded.length) {
+    console.log("Out of scope:");
+    for (const item of status.excluded) console.log(`  ${item.caseId} — ${item.reason}`);
+  }
+  if (status.retired.length) {
+    console.log("Retired (skipped):");
+    for (const item of status.retired) console.log(`  ${item.caseId} — ${item.reason}`);
+  }
+  if (status.unassigned.length) console.log(`Unassigned: ${status.unassigned.map((item) => item.caseId).join(", ")}`);
+  for (const run of status.notCounted) {
+    console.log(`Not counted (modified build): ${run.runId} ${run.caseId} ${run.result} on ${run.build}`);
+  }
+  console.log(`Unresolved: ${status.unresolved.length ? status.unresolved.join(", ") : "none"}`);
+  if (status.residualRisk) console.log(`Residual risk:\n${status.residualRisk}`);
+  for (const warning of status.warnings) console.log(`Warning: ${warning}`);
 }
 
 function caseSuite(root, caseId) {
@@ -1328,6 +1608,15 @@ async function main() {
       process.exitCode = 1;
       return;
     }
+    if (options.release !== undefined) {
+      if (options.build || options.caseIds.length || options.write) {
+        fail("--release cannot be combined with --build, --case, or --write");
+      }
+      const snapshot = releaseStatus(report, options.release);
+      if (options.json) console.log(JSON.stringify(snapshot, null, 2));
+      else printRelease(snapshot);
+      return;
+    }
     if (options.caseIds.length && !options.build) fail("--case requires --build");
     if (options.build) {
       if (options.write) fail("Candidate status is read-only. Omit --write.");
@@ -1423,7 +1712,9 @@ export {
   missingEvidence,
   portableSkillPath,
   registryMarkdown,
+  releaseStatus,
   renderRunnerPromptTemplate,
+  rootGateIndicator,
   safeCell,
   statusMarkdown,
 };

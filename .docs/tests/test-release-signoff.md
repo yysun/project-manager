@@ -36,3 +36,36 @@ that exact run and warns that the build is not a clean commit.
 2. Run `validate`.
 
 Expected: output is `VALID`, with a warning naming `/nonexistent/test-manager`.
+
+## S5 — Release record drives the candidate gate
+
+Initial condition: S1–S3 state, plus a `RELEASES.md` with release `1.0` whose candidate is
+`<full-hash>`, scope `gates IN` with `GATES-C002 OUT`, and no waivers.
+
+1. Run `status --release 1.0 --json`.
+2. Add `GATES-C002 IN`, plus a waiver for `GATES-C002`, and rerun.
+
+Expected: step 1 shows only `GATES-C001` (PASS) in scope, `GATES-C002` out of scope with its reason,
+and gate PASS. Step 2 shows `GATES-C002` FAIL with the waiver next to it. The gate is not PASS and
+`unresolved` is empty. `status --write` adds `- Release 1.0: …` to `STATUS.md`.
+
+## S6 — Invalid release records are rejected
+
+1. Set the scope target to `NOPE-C001`, then set Decision to `GO` with `Decided at: —`.
+
+Expected: `validate` reports `INVALID`, naming the unknown target and the missing decision date.
+
+## S7 — Closed suites don't hold the root gate
+
+1. Add a suite `legacy` with a READY P0 Case that has never run, and mark the suite `COMPLETE`.
+
+Expected: `status` reports the same root gate as before `legacy` existed. Setting `legacy` back to
+`ACTIVE` makes the gate `NOT_READY`.
+
+## S8 — Studio Releases tab is read-only
+
+1. Start Studio on the S5 root and open the Releases tab in the browser.
+
+Expected: the tab shows the candidate, decision, owner, gate, the in-scope rows with results and the
+waiver, the out-of-scope row with its reason, and residual risk. It has no form or button that
+records a decision or waiver, and `POST /api/release` returns 404.

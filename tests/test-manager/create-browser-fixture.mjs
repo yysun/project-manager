@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /* Creates a disposable or persistent Test Manager Studio demo with multiple
    Suites, every Kanban lane, Suite-only dates, continuous Timeline markers,
-   immutable retest history, evidence, defects, and a blocking release gate. */
+   immutable retest history, evidence, defects, a blocking release gate, and a
+   read-only release record. */
 
 import {
   existsSync,
@@ -227,6 +228,43 @@ const runs = [
     evidence: "Keyboard traversal, validation recovery, and confirmation completed with visible focus.",
   },
 ];
+
+// A generic release record: the build is a plain identifier, not a commit, and extra labels are kept.
+function releasesMarkdown() {
+  return `---
+schema: test-manager/releases/v1
+---
+
+# Releases
+
+## 2026.09
+
+- Candidate: demo-102
+- Decision owner: Release owner
+- Decision: UNDECIDED
+- Decided at: —
+- Change window: 2026-09-10
+
+### Scope
+
+| Target | Scope | Reason |
+| ------ | ----- | ------ |
+| checkout | IN | Payment path ships in every release |
+| CHECKOUT-C003 | OUT | Draft refund flow is not part of this release |
+| regression | IN | Returning customers are affected by the checkout change |
+| accessibility | OUT | No UI change to the accessible checkout this release |
+
+### Waivers
+
+| Case ID | Reason | Impact | Expiry | Decision owner |
+| ------- | ------ | ------ | ------ | -------------- |
+| REGRESSION-C001 | Seeded account is unavailable (ENV-17) | Returning-customer checkout is unverified on demo-102 | 2026.10 | Release owner |
+
+### Residual risk
+
+- The decline banner defect (DEF-204) remains open; retry still creates exactly one order.
+`;
+}
 
 function prepareWorkspace(target) {
   if (!target) return mkdtempSync(join(tmpdir(), "tm-studio-"));
@@ -482,6 +520,7 @@ export function createTestManagerDemo({ out = null } = {}) {
   writeFileSync(join(root, "SUITES.md"), registryMarkdown(report), "utf8");
   writeFileSync(join(root, "STATUS.md"), statusMarkdown(report), "utf8");
   recordRuns(root);
+  writeFileSync(join(root, "RELEASES.md"), releasesMarkdown(), "utf8");
   report = inspectRoot(root);
   if (!report.valid) throw new Error(report.errors.join("\n"));
   const state = statePayload(root);

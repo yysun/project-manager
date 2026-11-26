@@ -85,11 +85,15 @@ Severity reflects impact; priority reflects scheduling. Suggested severity:
 
 ## Exit gate and release recommendation
 
-Use `status --build <candidate>` to list each active case with its candidate result and latest result on another build. Pass the candidate's full 40-character commit hash: runs whose Build is a clean hex prefix of it (at least 7 characters) count, and runs on that commit with a modification suffix are listed as not counted so a dirty-tree result cannot support the decision silently. An exact Build string still matches itself; a shorter hash request matches only exactly, while still listing suffixed runs. Repeat `--case <id>` to select the applicable cases for a narrower decision. This report is read-only. Record the reason for the selected scope with the release decision.
+For a named release, record the candidate, scope (with a reason for every included or excluded suite or Case), waivers, residual risk, and decision in `RELEASES.md` (see conventions), then run `status --release <name>`. It applies the gate below to the release scope on its candidate. It lists each in-scope Case with its result, reason, and waiver, and lists out-of-scope, unassigned, retired, and not-counted work. The `unresolved` list holds every in-scope Case that has not passed and has no waiver. Record the decision only from the decision owner; never infer it from the gate.
+
+Use `status --build <candidate>` to list each active case with its candidate result and latest result on another build. Use the exact build identifier from the ledger. When the build is a commit, pass the full 40-character hash: runs whose Build is a clean hex prefix of it (at least 7 characters) count, and runs on that commit with a modification suffix are listed as not counted so a dirty-tree result cannot support the decision silently. An exact Build string still matches itself; a shorter hash request matches only exactly, while still listing suffixed runs. Repeat `--case <id>` to select the applicable cases for a narrower decision. This report is read-only. Record the reason for the selected scope with the release decision.
 
 Record an automated gate, such as a project's release check or full test command, with `record <case-id> … -- <command>`. It runs the command once without a shell from the current directory (on Windows, call `.cmd` shims through `cmd /c`). Exit 0 becomes PASS and any other exit becomes FAIL, with the trace as evidence. Triage a FAIL as product, environment, or test defect as usual; the exit code alone does not classify it.
 
-The indicator evaluates every selected case. P0 failures take precedence over P0 blockers. Other failures or blockers require review. A P0 without a pass keeps the gate unready. An empty scope, draft, skipped, invalid, or unrun result cannot produce a green gate. An authorized waiver belongs to the release decision and remains visible.
+The unscoped root gate in `STATUS.md` ignores `COMPLETE` and `RETIRED` suites, so closed work cannot hold it at `NOT_READY`; `STATUS.md` adds one derived line per release.
+
+The indicator evaluates every selected case. P0 failures take precedence over P0 blockers. Other failures or blockers require review. A P0 without a pass keeps the gate unready. An empty scope, draft, skipped, invalid, or unrun result cannot produce a green gate. An authorized waiver belongs to the release record, remains visible next to its result, and never changes the result or the gate.
 
 Make exit criteria risk-based and observable. Typical release evidence includes:
 

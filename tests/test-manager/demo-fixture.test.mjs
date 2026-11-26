@@ -38,6 +38,10 @@ test("generates a valid multi-Suite Test Manager Studio demo", () => {
     const state = statePayload(fixture.root);
     assert.equal(state.gateIndicator, "BLOCKED");
     assert.equal(state.suites.length, 3);
+    assert.equal(state.releases.length, 1);
+    assert.equal(state.releases[0].candidate, "demo-102");
+    assert.deepEqual(state.releases[0].unresolved, ["CHECKOUT-C002", "REGRESSION-C002"]);
+    assert.equal(state.releases[0].cases.find((item) => item.caseId === "REGRESSION-C001").waiver.expiry, "2026.10");
     assert.equal(state.suites.flatMap((suite) => suite.runs).length, 5);
     const regression = state.suites.find((suite) => suite.slug === "regression");
     assert.equal(regression.plannedStart, "2026-08-27");
