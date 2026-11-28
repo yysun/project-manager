@@ -144,12 +144,12 @@ function buildRunnerPrompt(
   const caseState = testCase.labels?.State || "UNKNOWN";
   if (caseState !== "READY") {
     return [
-      "此测试尚未准备好，不要打开或操作目标系统。",
+      "This case is not ready. Do not open or operate the target system.",
       "Run Context: —",
       "Result: INVALID",
-      "Conclusion: 未执行",
+      "Conclusion: Not executed",
       "Evidence: —",
-      "Issue / Reason: 测试尚未就绪",
+      "Issue / Reason: Case is not ready",
     ].join("\n");
   }
 

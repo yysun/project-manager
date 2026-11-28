@@ -526,15 +526,31 @@ test("keeps Runner Instructions optional for READY cases", () => {
   );
 });
 
-test("keeps non-ready Runner Prompts free of internal Case identity", () => {
+test("shows the same non-ready warning in core, CLI, and Studio without exposing Case identity", () => {
   const { root, suite } = fixture();
   writeFileSync(join(suite, "CASES.md"), draftCase(), "utf8");
-  const testCase = inspectRoot(root).suites[0].cases[0];
+  const report = inspectRoot(root);
+  assert.equal(report.valid, true, report.errors.join("\n"));
+  const testCase = report.suites[0].cases[0];
   const prompt = buildRunnerPrompt(testCase, loadRunnerPromptTemplate(root));
 
-  assert.match(prompt, /^此测试尚未准备好/);
+  assert.equal(
+    prompt.split("\n", 1)[0],
+    "This case is not ready. Do not open or operate the target system.",
+  );
   assert.doesNotMatch(prompt, /CHECKOUT-C001|Incomplete draft|Case State/);
-  assert.match(prompt, /Result: INVALID/);
+  assert.match(prompt, /^Result: INVALID$/m);
+  assert.match(prompt, /^Conclusion: Not executed$/m);
+  assert.match(prompt, /^Issue \/ Reason: Case is not ready$/m);
+  assert.equal(statePayload(root).suites[0].cases[0].runnerPrompt, prompt);
+
+  const cli = spawnSync(
+    process.execPath,
+    [managerScript, "prompt", testCase.id, "--root", root],
+    { encoding: "utf8" },
+  );
+  assert.equal(cli.status, 0, cli.stderr);
+  assert.equal(cli.stdout.trim(), prompt);
 });
 
 test("rejects promotion of an incomplete draft and restores exact state", () => {
