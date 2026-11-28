@@ -1,6 +1,6 @@
 ---
 name: test-manager
-description: Manage QA strategy, suites, cases, test execution, evidence, defects, traceability, and release gates as folder-native state under the current workspace's .tests directory. Use for testing work and quality decisions; do not use for product-delivery coordination, .projects state, standalone operational UX audits, or implementing product fixes unless separately requested.
+description: Manage QA strategy, suites, cases, test execution, evidence, defects, traceability, and release gates as folder-native state under the current workspace's .tests directory. Use for testing work and quality decisions; do not use for product-delivery coordination, standalone operational UX audits, or implementing product fixes unless separately requested.
 metadata:
   version: "1.13.0"
   source: "https://github.com/yysun/project-manager/tree/main/skills/test-manager"
@@ -9,8 +9,6 @@ metadata:
 # Test Manager
 
 **Version:** `1.13.0`
-**Repository:** https://github.com/yysun/project-manager
-**Source:** https://github.com/yysun/project-manager/tree/main/skills/test-manager
 
 Manage testing as durable workspace state through `strategy → design → readiness → execution → triage → reporting → closure`.
 
@@ -19,7 +17,7 @@ The default test root is `<cwd>/.tests`. Its direct child directories are test s
 ## Operating boundary
 
 - Own test strategy, risk coverage, suite and case design, readiness, execution records, evidence, defect linkage, traceability, quality gates, and reporting.
-- Own `.tests` state, not product-delivery coordination, task dependencies, or `.projects` state. When both kinds of state exist, keep their authority separate and report QA evidence across that boundary only when the user's workflow requires it.
+- Keep managed QA records under `.tests`. Use the tested project's own setup, runtime, and test commands when running its tests.
 - Test the requested system through the appropriate surface. For visible UI business testing, operate the UI and use API/database access only as read-only secondary evidence unless the user authorizes another method.
 - For an authorized visible-UI execution, complete the entry gate and then open and operate the requested browser, preferring the in-app Browser when it is available and the user did not choose another surface. Planning, status review, and opening Studio do not by themselves authorize opening or changing the target system.
 - Do not implement product fixes, mutate production data, create external tickets, or waive a quality gate unless the user explicitly asks.
@@ -33,7 +31,7 @@ The default test root is `<cwd>/.tests`. Its direct child directories are test s
 4. Every visible direct child directory of `.tests` must be one suite containing `SUITE.md`, `CASES.md`, and `RUNS.md`. `STEPS.md` and `evidence/` are optional suite-local additions.
 5. If `.tests` is absent and the request implies creating or planning managed tests, initialize it. If a non-empty invalid `.tests` exists, stop and explain the conflict instead of overwriting it.
 
-Use the deterministic helper for structure and derived facts:
+The bundled helpers use `node` on `PATH`. Use them to manage the test root and derive status:
 
 ```bash
 node <absolute-skill-dir>/scripts/test-manager.mjs init [--root <tests-root>] [--title <title>]
